@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.60] - 2026-11-29
+
+### Security
+- `debug-start.sh` printed the whole environment (`env | sort`) into `/data/debug.log` and the deploy log on every boot, which put every API key and token the service holds into a file on the persistent disk and into Render's log history. It now prints only the variable names (`compgen -e | sort`), which is all the debug path needs to show what is set. The script runs only when someone swaps `CMD` to the debug detour, so normal deploys are unchanged.
+
 ## [2.0.0.59] - 2026-11-22
 
 ### Added
