@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.63] - 2026-12-01
+
+### Changed
+- AlphaClaw is pinned to v0.10.367 (f7400337), still on OpenClaw 2026.11.12, so there is no OpenClaw upgrade or data migration. It brings in AlphaClaw v0.10.364 through v0.10.367: GitHub tokens are no longer sent to npm, the file browser refuses more secret files, shutdown closes databases cleanly, and a client that disconnects from a /v1 request now stops the model run behind it. The previous pin was v0.10.363 (c9fa6010).
+
 ## [2.0.0.62] - 2026-12-01
 
 ### Changed
