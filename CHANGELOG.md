@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.62] - 2026-12-01
+
+### Changed
+- AlphaClaw is pinned to v0.10.363 (c9fa6010), which runs OpenClaw 2026.11.12, a fix release with no data migration. The previous pin was v0.10.359 (923d2a85) on OpenClaw 2026.11.11; the pin also brings in AlphaClaw v0.10.360 through v0.10.362.
+
 ## [2.0.0.61] - 2026-11-30
 
 ### Changed
