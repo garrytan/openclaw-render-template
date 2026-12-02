@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.64] - 2026-12-01
+
+### Changed
+- AlphaClaw is pinned to v0.10.368 (053f271b), still on OpenClaw 2026.11.12, so there is no OpenClaw upgrade or data migration. Agent Relay replies now route back to the session that sent the original message, outbound relay messages carry their origin kind, silent turns no longer post empty placeholder replies, and `relay-client.mjs reply` accepts `--key-file`. The previous pin was v0.10.367 (f7400337).
+
 ## [2.0.0.63] - 2026-12-01
 
 ### Changed
