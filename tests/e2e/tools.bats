@@ -374,6 +374,202 @@ teardown_file() {
   [ "$output" = $'hello-boot\n'"${RUST_VERSION}"$'\nHello, world!\nHello, world!' ]
 }
 
+@test "Rust hardware/FFI build dependencies: pkg-config (libudev, libusb-1.0), cmake, clang, and libclang-dev work offline" {
+  run offline 'for p in pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev; do dpkg -s "$p" 2>/dev/null | grep -qx "Status: install ok installed" || echo "missing $p"; done'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "$output"; false; }
+
+  run offline 'pkg-config --cflags --libs libudev libusb-1.0'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q -- '-ludev' <<<"$output"
+  grep -q -- '-lusb-1.0' <<<"$output"
+
+  run offline 'cmake --version | head -1; clang --version | head -1'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q '^cmake version ' <<<"$output"
+  grep -q 'clang version ' <<<"$output"
+
+  # Compile and link a real C snippet against libudev + libusb-1.0 with clang
+  run offline 'set -e; d=$(mktemp -d); cat > "$d/probe.c" <<'''EOF'''
+#include <libudev.h>
+#include <libusb.h>
+int main(void) {
+  struct udev *u = udev_new();
+  if (u) udev_unref(u);
+  const struct libusb_version *v = libusb_get_version();
+  return v ? 0 : 1;
+}
+EOF
+    clang "$d/probe.c" -o "$d/probe" $(pkg-config --cflags --libs libudev libusb-1.0)
+    "$d/probe"
+    echo ok'
+  [ "$status" -eq 0 ] || { echo "clang + libudev/libusb compile/link failed: $output"; false; }
+  [ "$output" = "ok" ]
+
+  # libclang.so (used by bindgen/clang-sys) exists, is readable, and resolves all deps
+  run offline 'set -e; f=$(find /usr/lib -maxdepth 3 -name "libclang.so" | head -1); test -r "$f"; ldd "$f" 2>&1'
+  [ "$status" -eq 0 ] || { echo "libclang check failed: $output"; false; }
+  run grep 'not found' <<<"$output"
+  [ "$status" -ne 0 ] || { echo "libclang unresolved: $output"; false; }
+}
+
+@test "ARM64 cross-compile: cargo builds valid aarch64 ELF under shell, cron, and real OpenClaw sanitizeHostExecEnv" {
+  run offline 'rustup target list --installed'
+  [ "$status" -eq 0 ]
+  grep -qx 'aarch64-unknown-linux-gnu' <<<"$output"
+
+  if [ "$ARCH" != "arm64" ]; then
+    run offline 'for p in gcc-aarch64-linux-gnu libc6-dev-arm64-cross; do dpkg -s "$p" 2>/dev/null | grep -qx "Status: install ok installed" || echo "missing $p"; done'
+    [ "$status" -eq 0 ]
+    [ -z "$output" ] || { echo "$output"; false; }
+    run offline 'aarch64-linux-gnu-gcc --version | head -1'
+    [ "$status" -eq 0 ]
+    grep -q 'aarch64-linux-gnu-gcc' <<<"$output"
+    run offline 'stat -c "%a" /.cargo; stat -c "%a" /.cargo/config.toml; cat /.cargo/config.toml'
+    [ "$status" -eq 0 ]
+    grep -q 'linker = "aarch64-linux-gnu-gcc"' <<<"$output"
+    [ "$(head -1 <<<"$output")" = "755" ]
+    [ "$(sed -n '2p' <<<"$output")" = "644" ]
+  fi
+
+  # Prove real AlphaClaw filterGatewayChildEnv -> real OpenClaw sanitizeHostExecEnv
+  # (which strips CARGO_HOME and blocks CARGO_TARGET_*_LINKER) + shell + cron all
+  # cross-compile and link a valid aarch64 ELF binary on the booted /data container,
+  # and prove project .cargo/config.toml still overrides /.cargo/config.toml.
+  run docker exec -e "TEST_ARCH=${ARCH}" "$C_BOOT" node -e '
+    (async () => {
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const { execFileSync } = require("node:child_process");
+      const { filterGatewayChildEnv } = require("/app/node_modules/alphaclaw/lib/server/gateway-env-policy");
+      const childEnv = filterGatewayChildEnv(
+        { ...process.env, HOME: "/data", TMPDIR: "/data/tmp" },
+        { logger: {}, hatch: { passthrough: process.env.ALPHACLAW_GATEWAY_ENV_PASSTHROUGH, unrestricted: false } },
+      );
+      const distDir = "/app/node_modules/openclaw/dist";
+      const secFile = fs.readdirSync(distDir).find((f) => /^host-env-security-.*\.mjs$/.test(f));
+      if (!secFile) throw new Error("OpenClaw host-env-security module not found");
+      const secMod = await import(path.join(distDir, secFile));
+      const sanitize = Object.values(secMod).find((v) => typeof v === "function" && /sanitizeHostExecEnv/.test(v.name));
+      if (!sanitize) throw new Error("sanitizeHostExecEnv export not found");
+
+      const sanitized = sanitize({
+        baseEnv: { ...childEnv, HOME: "/data" },
+        overrides: { CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: "should-be-blocked" },
+      });
+      const execEnv = sanitized && sanitized.env ? sanitized.env : sanitized;
+      if (execEnv.CARGO_HOME !== undefined) throw new Error("expected CARGO_HOME stripped by OpenClaw sanitizer");
+      if (execEnv.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER !== undefined) throw new Error("expected linker env override blocked");
+      if (execEnv.RUSTUP_HOME !== "/usr/local/rustup") throw new Error("expected RUSTUP_HOME preserved: " + execEnv.RUSTUP_HOME);
+
+      const cronEnv = { PATH: "/usr/bin:/bin", HOME: "/data", RUSTUP_HOME: "/usr/local/rustup" };
+      const isArm64Elf = (binPath) => {
+        const b = fs.readFileSync(binPath);
+        return b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46 && b[4] === 2 && b[5] === 1 && b.readUInt16LE(18) === 0xb7;
+      };
+
+      const hadDataCargo = fs.existsSync("/data/.cargo");
+      const dir = fs.mkdtempSync("/data/tmp/arm64-boot-");
+      try {
+        const appDir = path.join(dir, "app");
+        execFileSync("cargo", ["new", "--offline", "--vcs", "none", "--quiet", appDir], { env: childEnv });
+        const manifest = path.join(appDir, "Cargo.toml");
+
+        for (const [label, envObj] of [["sanitized", execEnv], ["shell", childEnv], ["cron", cronEnv]]) {
+          const tdir = path.join(dir, "target-" + label);
+          execFileSync("cargo", ["build", "--offline", "--quiet", "--target", "aarch64-unknown-linux-gnu", "--manifest-path", manifest, "--target-dir", tdir], { env: envObj });
+          const bin = path.join(tdir, "aarch64-unknown-linux-gnu", "debug", "app");
+          if (!isArm64Elf(bin)) throw new Error(label + " did not produce an aarch64 ELF64 binary");
+        }
+
+        // Project .cargo/config.toml must still win over /.cargo/config.toml
+        if (process.env.TEST_ARCH !== "arm64") {
+          const projCfgDir = path.join(appDir, ".cargo");
+          fs.mkdirSync(projCfgDir, { recursive: true });
+          fs.writeFileSync(path.join(projCfgDir, "config.toml"), "[target.aarch64-unknown-linux-gnu]\nlinker = \"/nonexistent-override-linker\"\n");
+          let overrideHit = false;
+          try {
+            execFileSync("cargo", ["build", "--offline", "--quiet", "--target", "aarch64-unknown-linux-gnu", "--target-dir", path.join(dir, "target-override")], { cwd: appDir, env: execEnv, stdio: "pipe" });
+          } catch (e) {
+            const errText = String(e.stderr || "") + String(e.stdout || "");
+            overrideHit = errText.includes("/nonexistent-override-linker");
+          }
+          if (!overrideHit) throw new Error("project .cargo/config.toml did not override /.cargo/config.toml");
+        }
+        console.log("arm64-ok");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+        if (!hadDataCargo) fs.rmSync("/data/.cargo", { recursive: true, force: true });
+      }
+    })().catch((e) => { console.error(e && e.stack ? e.stack : e); process.exit(1); });
+  '
+  [ "$status" -eq 0 ] || { echo "ARM64 cross-compile test failed: $output"; false; }
+  [ "$output" = "arm64-ok" ]
+}
+
+@test "parametric CAD venv: cad-python matches pins, exports STEP/STL/SVG/DXF, passes trimesh + ldd + perms offline and on booted /data" {
+  # Runtime GL/X11 libs present; python3-venv kept build-only; out-of-scope EDA absent
+  run offline 'for p in libgl1 libglu1-mesa libxrender1; do dpkg -s "$p" 2>/dev/null | grep -qx "Status: install ok installed" || echo "missing $p"; done'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "$output"; false; }
+
+  run offline 'for b in kicad-cli ngspice klayout; do command -v "$b" >/dev/null && echo "unexpected $b"; done; true'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "$output"; false; }
+
+  # Container-scoped under /usr/local/cad-venv, root-owned, zero group/world-writable paths
+  run offline 'test -d /usr/local/cad-venv && ! test -e /data/cad-venv && test "$(stat -c %u:%g /usr/local/cad-venv)" = "0:0" && find /usr/local/cad-venv ! -type l -perm /022 -print'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "group/world-writable paths under /usr/local/cad-venv: $output"; false; }
+
+  # Zero unresolved shared libraries across OpenCASCADE (OCP + cadquery_ocp.libs) and VTK
+  run offline 'sp=/usr/local/cad-venv/lib/python3.11/site-packages; find "$sp/OCP" "$sp/cadquery_ocp.libs" "$sp/vtkmodules" -type f -name "*.so*" | while read -r f; do ldd "$f" 2>&1 | grep "not found" | sed "s|^|$f: |"; done; true'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "unresolved CAD shared libraries: $output"; false; }
+
+  # Works under clean env (no VIRTUAL_ENV, no PYTHONPATH) on both normal PATH and cron PATH=/usr/bin:/bin
+  run offline 'env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp cad-python -c "import sys, cadquery as cq, trimesh, numpy as np; print(sys.prefix, cq.__version__, trimesh.__version__, np.__version__)"'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "/usr/local/cad-venv ${CADQUERY_VERSION} ${TRIMESH_VERSION} ${NUMPY_VERSION}" ]
+
+  run offline 'env -i PATH=/usr/bin:/bin HOME=/tmp cad-python -c "import sys, cadquery as cq, trimesh, numpy as np; print(sys.prefix, cq.__version__, trimesh.__version__, np.__version__)"'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "/usr/local/cad-venv ${CADQUERY_VERSION} ${TRIMESH_VERSION} ${NUMPY_VERSION}" ]
+
+  # Out-of-scope gdstk must not be installed
+  run offline 'cad-python -c "import gdstk"'
+  [ "$status" -ne 0 ]
+
+  # Real parametric CAD export (STEP, STL, SVG, DXF) + trimesh validation on booted /data container
+  run docker exec "$C_BOOT" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/data TMPDIR=/data/tmp cad-python -c '
+import os, shutil, tempfile, cadquery as cq, trimesh, numpy as np
+d = tempfile.mkdtemp(prefix="cad-e2e-", dir="/data/tmp")
+try:
+    part = cq.Workplane("XY").box(20, 10, 6).faces(">Z").workplane().hole(4.0)
+    step_p = os.path.join(d, "part.step")
+    stl_p = os.path.join(d, "part.stl")
+    svg_p = os.path.join(d, "part.svg")
+    dxf_p = os.path.join(d, "part.dxf")
+    cq.exporters.export(part, step_p)
+    cq.exporters.export(part, stl_p)
+    cq.exporters.export(part, svg_p)
+    cq.exporters.export(part.section(), dxf_p)
+    for p in (step_p, stl_p, svg_p, dxf_p):
+        assert os.path.getsize(p) > 0, f"empty output: {p}"
+    with open(step_p, "r", encoding="utf-8", errors="replace") as f:
+        assert "ISO-10303-21" in f.read(256)
+    mesh = trimesh.load(stl_p)
+    expected_vol = 20 * 10 * 6 - np.pi * (2.0 ** 2) * 6
+    assert mesh.is_watertight, "mesh not watertight"
+    assert abs(mesh.volume - expected_vol) < 2.0, f"unexpected volume {mesh.volume} vs {expected_vol}"
+    print("cad-boot-ok")
+finally:
+    shutil.rmtree(d, ignore_errors=True)
+'
+  [ "$status" -eq 0 ] || { echo "booted CAD export test failed: $output"; false; }
+  [ "$output" = "cad-boot-ok" ]
+}
+
 @test "X11 tools: all 37 binaries resolve and Xvfb serves a display the utilities can query, offline" {
   run offline 'for b in Xvfb xvfb-run xauth appres editres listres luit viewres xdpyinfo xdriinfo xev xfd xfontsel xkill xlsatoms xlsclients xlsfonts xmessage xprop xvinfo xwininfo setxkbmap xkbbell xkbcomp xkbevd xkbprint xkbvleds xkbwatch bdftopcf bdftruncate fonttosfnt mkfontdir mkfontscale ucs2any update-fonts-alias update-fonts-dir update-fonts-scale; do command -v "$b" >/dev/null || echo "missing $b"; done'
   [ "$status" -eq 0 ]
@@ -506,10 +702,12 @@ teardown_file() {
     [ "$status" -ne 0 ]
   done
   for f in /root/.gnupg /etc/systemd/system/tailscaled.service /lib/systemd/system/tailscaled.service \
-           /etc/default/tailscaled /etc/caddy /var/lib/tailscale /opt/pg.env /opt/baked-tools.env /out; do
+           /etc/default/tailscaled /etc/caddy /var/lib/tailscale /opt/pg.env /opt/baked-tools.env /cad.env /out; do
     run offline "test -e $f"
     [ "$status" -ne 0 ]
   done
+  run offline "dpkg -s python3-venv"
+  [ "$status" -ne 0 ]
 }
 
 # --- architecture + shared libraries -------------------------------------------------
@@ -526,7 +724,8 @@ teardown_file() {
              "/usr/lib/postgresql/${PG_MAJOR}/bin/pg_dump" "/usr/lib/postgresql/${PG_MAJOR}/bin/pg_restore" \
              /usr/bin/git-lfs /usr/bin/jq /usr/bin/ffmpeg /usr/bin/ffprobe /usr/bin/zstd /usr/bin/unzip \
              /usr/bin/zip /usr/bin/xz /usr/bin/sqlite3 /usr/bin/rg /usr/bin/convert /usr/local/bin/ngrok /usr/local/bin/gh \
-             /usr/bin/Xvfb /usr/bin/xauth /usr/bin/xdpyinfo /usr/bin/xkbcomp /usr/bin/mkfontscale; do
+             /usr/bin/Xvfb /usr/bin/xauth /usr/bin/xdpyinfo /usr/bin/xkbcomp /usr/bin/mkfontscale \
+             /usr/bin/pkg-config /usr/bin/cmake /usr/bin/clang; do
     run offline "test -x $bin"
     [ "$status" -eq 0 ] || { echo "$bin is missing or not executable"; false; }
     run offline "ldd $bin 2>&1; true"
@@ -546,8 +745,10 @@ teardown_file() {
   [ "$output" = "/app/node_modules/.bin/openclaw" ]
   run offline 'readlink /usr/local/bin/alphaclaw'
   [ "$output" = "/app/node_modules/.bin/alphaclaw" ]
-  run offline 'test -x /usr/bin/openclaw && test -x /usr/bin/alphaclaw && test -x /usr/bin/claude && test -x /usr/bin/rustc && test -x /usr/bin/cargo'
+  run offline 'test -x /usr/bin/openclaw && test -x /usr/bin/alphaclaw && test -x /usr/bin/claude && test -x /usr/bin/rustc && test -x /usr/bin/cargo && test -x /usr/local/bin/cad-python && test ! -L /usr/local/bin/cad-python && test -x /usr/bin/cad-python && test ! -L /usr/bin/cad-python'
   [ "$status" -eq 0 ]
+  run offline 'command -v cad-python'
+  [ "$output" = "/usr/local/bin/cad-python" ]
   run offline 'echo "$PATH"'
   [ "$output" = "/app/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/local/cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin" ]
 }
@@ -629,7 +830,7 @@ teardown_file() {
   run docker exec "$C_BOOT" sh -c 'cat /etc/crontab /etc/cron.d/* 2>/dev/null; crontab -l 2>/dev/null; true'
   [ "$status" -eq 0 ]
   CRON="$output"
-  run grep -Ew 'caddy|tailscale|tailscaled|monolith|bun|bunx|psql|pg_dump|pg_restore|ngrok|Xvfb|xvfb-run|rustc|cargo|rustup' <<<"$CRON"
+  run grep -Ew 'caddy|tailscale|tailscaled|monolith|bun|bunx|psql|pg_dump|pg_restore|ngrok|Xvfb|xvfb-run|rustc|cargo|rustup|cad-python' <<<"$CRON"
   [ "$status" -ne 0 ]
 }
 

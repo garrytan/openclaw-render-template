@@ -89,8 +89,9 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   grep -qxF 'FROM node:24-bookworm-slim AS tools' "$DF"
   grep -qE '^FROM rust:[0-9]+\.[0-9]+\.[0-9]+-slim-bookworm@sha256:[0-9a-f]{64} AS rust-toolchain$' "$DF"
   grep -qxF 'FROM rust-toolchain AS monolith-build' "$DF"
+  grep -qxF 'FROM node:24-bookworm-slim AS cad-venv' "$DF"
   grep -qxF 'FROM node:24-bookworm-slim' "$DF"
-  [ "$(grep -c '^FROM ' "$DF")" -eq 5 ]
+  [ "$(grep -c '^FROM ' "$DF")" -eq 6 ]
   # Node 24 is the runtime (openclaw 2026.10.6 gates on >=24.22.1 <25 || >=26.12.1;
   # node:24-bookworm-slim resolves to 24.22.1+): no other base sneaks in. The
   # Debian release is pinned in the tag: the floating node:24-slim moving to a
@@ -105,11 +106,14 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   stage_text pins | grep -qF 'COPY baked-tools.env /baked-tools.env'
   stage_text pins | grep -qF "grep '^MONOLITH_' /baked-tools.env > /monolith.env"
   stage_text pins | grep -qF "grep '^PG_MAJOR=' /baked-tools.env > /pg.env"
+  stage_text pins | grep -qF "grep -E '^(CADQUERY|TRIMESH|NUMPY)_VERSION=' /baked-tools.env > /cad.env"
   stage_text tools | grep -qF 'COPY baked-tools.env /opt/baked-tools.env'
   stage_text tools | grep -qF '. /opt/baked-tools.env;'
   stage_text tools | grep -qF 'install -m 0644 /opt/baked-tools.env /out/etc/baked-tools.env'
   stage_text monolith-build | grep -qF 'COPY --from=pins /monolith.env /monolith.env'
   stage_text monolith-build | grep -qF '. /monolith.env;'
+  stage_text cad-venv | grep -qF 'COPY --from=pins /cad.env /cad.env'
+  stage_text cad-venv | grep -qF '. /cad.env;'
   final_text | grep -qF 'COPY --from=pins /pg.env /opt/pg.env'
   final_text | grep -qF '. /opt/pg.env;'
   final_text | grep -qF '. /etc/baked-tools.env;'
@@ -144,7 +148,7 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
       [[ "$line" == "RUN set -eu; "* ]] || { echo "RUN relies on set -e but does not open with it: ${line:0:80}"; false; }
     fi
   done < <(grep '^RUN ' <<<"$joined")
-  [ "$n" -eq 6 ]
+  [ "$n" -eq 8 ]
 }
 
 @test "Dockerfile: the final smoke compares every baked tool against the shipped manifest" {
@@ -160,6 +164,11 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   grep -qF "test \"\$(rustc --version | cut -d' ' -f2)\" = \"\${RUST_VERSION}\"" <<<"$final"
   grep -qF "test \"\$(cargo --version | cut -d' ' -f2)\" = \"\${RUST_VERSION}\"" <<<"$final"
   grep -qF 'rustc "$scratch/main.rs" -o "$scratch/hello"' <<<"$final"
+  grep -qF "rustup target list --installed | grep -qx 'aarch64-unknown-linux-gnu'" <<<"$final"
+  grep -qF 'cargo build --offline --quiet --target aarch64-unknown-linux-gnu' <<<"$final"
+  grep -qF 'CADQUERY_VERSION="$CADQUERY_VERSION"' <<<"$final"
+  grep -qF 'TRIMESH_VERSION="$TRIMESH_VERSION"' <<<"$final"
+  grep -qF 'NUMPY_VERSION="$NUMPY_VERSION"' <<<"$final"
 }
 
 @test "Dockerfile: the header diagram names every package the apt/PGDG RUN installs" {
@@ -193,6 +202,7 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   cb=$(line_of 'npm install -g @circleback/cli')
   crustup=$(line_of '^COPY --from=rust-toolchain /usr/local/rustup /usr/local/rustup$')
   ccargo=$(line_of '^COPY --from=rust-toolchain /usr/local/cargo /usr/local/cargo$')
+  ccad=$(line_of '^COPY --from=cad-venv /usr/local/cad-venv /usr/local/cad-venv$')
   apppkg=$(line_of '^COPY package\.json \./$')
   shim=$(line_of '/usr/bin/claude --version')
   ctools=$(line_of '^COPY --from=tools /out/usr/local/bin/ /usr/local/bin/$')
@@ -201,7 +211,7 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   start=$(line_of '^COPY start.sh /start.sh$')
   tmpdir=$(line_of '^ENV TMPDIR=/data/tmp$')
   mkd=$(line_of '^RUN mkdir -p /data/tmp')
-  for v in apt1 pgdg claude cb crustup ccargo apppkg shim ctools cenv cmono start tmpdir mkd; do
+  for v in apt1 pgdg claude cb crustup ccargo ccad apppkg shim ctools cenv cmono start tmpdir mkd; do
     [ -n "${!v}" ] || { echo "missing anchor: $v"; false; }
   done
   [ "$apt1" -lt "$pgdg" ]
@@ -209,7 +219,8 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   [ "$claude" -lt "$cb" ]
   [ "$cb" -lt "$crustup" ]
   [ "$crustup" -lt "$ccargo" ]
-  [ "$ccargo" -lt "$apppkg" ]
+  [ "$ccargo" -lt "$ccad" ]
+  [ "$ccad" -lt "$apppkg" ]
   [ "$apppkg" -lt "$shim" ]
   [ "$shim" -lt "$ctools" ]
   [ "$shim" -lt "$cmono" ]
@@ -420,7 +431,8 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   rust_ver=$(env_value RUST_VERSION)
   [ -n "$rust_ver" ]
   grep -qE "^FROM rust:${rust_ver}-slim-bookworm@sha256:[0-9a-f]{64} AS rust-toolchain$" "$DF"
-  stage_text rust-toolchain | grep -qxF 'RUN chmod -R go-w /usr/local/rustup /usr/local/cargo'
+  stage_text rust-toolchain | grep -qF 'rustup target add aarch64-unknown-linux-gnu;'
+  stage_text rust-toolchain | grep -qF 'chmod -R go-w /usr/local/rustup /usr/local/cargo'
   final=$(final_text)
   grep -qxF 'COPY --from=rust-toolchain /usr/local/rustup /usr/local/rustup' <<<"$final"
   grep -qxF 'COPY --from=rust-toolchain /usr/local/cargo /usr/local/cargo' <<<"$final"
@@ -455,4 +467,74 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   done
   grep -qF "xvfb-run -a sh -c 'xdpyinfo >/dev/null" <<<"$final"
   [ "$(line_of 'x11-xkb-utils xfonts-utils; ')" -lt "$(line_of '^RUN npm install -g @anthropic-ai/claude-code@')" ]
+}
+
+@test "Dockerfile: Rust hardware/FFI build dependencies are baked and smoked" {
+  final=$(final_text)
+  pkgs=$(grep -oE 'apt-get install -y --no-install-recommends ca-certificates[^;&]*' <<<"$final" | head -1)
+  for p in pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev; do
+    grep -qw -- "$p" <<<"$pkgs" || { echo "support apt RUN omits $p"; false; }
+  done
+  grep -qF 'pkg-config --cflags --libs libudev libusb-1.0 >/dev/null;' <<<"$final"
+  grep -qF 'cmake --version; clang --version;' <<<"$final"
+  grep -qF 'libclang.so' <<<"$final"
+  grep -qF 'dpkg-query -W pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev libgl1 libglu1-mesa libxrender1;' <<<"$final"
+  [ "$(line_of 'pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev ')" -lt "$(line_of '^RUN npm install -g @anthropic-ai/claude-code@')" ]
+}
+
+@test "Dockerfile: ARM64 cross-compile toolchain is arch-guarded and configured to survive sanitized exec env" {
+  stage_text rust-toolchain | grep -qF 'rustup target add aarch64-unknown-linux-gnu;'
+  final=$(final_text)
+  grep -qF 'if [ "$arch" != "arm64" ]; then' <<<"$final"
+  grep -qF 'apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross;' <<<"$final"
+  grep -qF 'dpkg-query -W gcc-aarch64-linux-gnu libc6-dev-arm64-cross;' <<<"$final"
+  # Linker lives in /.cargo/config.toml (never CARGO_TARGET_*_LINKER, which
+  # OpenClaw's host exec sanitizer blocks, and never under /usr/local/cargo,
+  # because CARGO_HOME is stripped).
+  grep -qF 'install -d -m 0755 /.cargo;' <<<"$final"
+  grep -qF 'linker = "aarch64-linux-gnu-gcc"' <<<"$final"
+  grep -qF '> /.cargo/config.toml;' <<<"$final"
+  grep -qF 'env -u CARGO_HOME' <<<"$final"
+  run grep -E 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER' <<<"$DF_CODE"
+  [ "$status" -ne 0 ]
+  # Header diagram names the arch-guarded cross packages too
+  header=$(awk '/^FROM /{exit} {print}' "$DF" | awk '/final \(node:24-bookworm-slim\)/{f=1} f')
+  grep -qw 'gcc-aarch64-linux-gnu' <<<"$header"
+  grep -qw 'libc6-dev-arm64-cross' <<<"$header"
+}
+
+@test "Dockerfile: parametric CAD venv is wheel-only, container-scoped, pinned, and wrapped on PATH" {
+  cad_ver=$(env_value CADQUERY_VERSION)
+  tri_ver=$(env_value TRIMESH_VERSION)
+  np_ver=$(env_value NUMPY_VERSION)
+  [ -n "$cad_ver" ] && [ -n "$tri_ver" ] && [ -n "$np_ver" ]
+  cad_stage=$(stage_text cad-venv)
+  grep -qF 'python3-venv' <<<"$cad_stage"
+  grep -qF 'python3 -m venv /usr/local/cad-venv;' <<<"$cad_stage"
+  grep -qF -- '--no-cache-dir' <<<"$cad_stage"
+  grep -qF -- '--only-binary=:all:' <<<"$cad_stage"
+  grep -qF '"cadquery==${CADQUERY_VERSION}"' <<<"$cad_stage"
+  grep -qF '"trimesh==${TRIMESH_VERSION}"' <<<"$cad_stage"
+  grep -qF '"numpy==${NUMPY_VERSION}"' <<<"$cad_stage"
+  grep -qF 'chmod -R go-w /usr/local/cad-venv;' <<<"$cad_stage"
+  final=$(final_text)
+  final_code=$(grep -vE '^[[:space:]]*#' <<<"$final")
+  pkgs=$(grep -oE 'apt-get install -y --no-install-recommends ca-certificates[^;&]*' <<<"$final" | head -1)
+  for p in libgl1 libglu1-mesa libxrender1; do
+    grep -qw -- "$p" <<<"$pkgs" || { echo "support apt RUN omits $p"; false; }
+  done
+  # python3-venv stays build-only in cad-venv stage, never installed into final
+  run grep -E 'python3-venv' <<<"$final_code"
+  [ "$status" -ne 0 ]
+  # Wrappers (not symlinks, so PEP 405 pyvenv.cfg resolves reliably) on both PATH and cron PATH
+  grep -qF 'exec /usr/local/cad-venv/bin/python3 "$@"' <<<"$final_code"
+  grep -qF '> /usr/local/bin/cad-python' <<<"$final_code"
+  grep -qF '> /usr/bin/cad-python' <<<"$final_code"
+  run grep -E 'ln -s.*/cad-python' <<<"$final_code"
+  [ "$status" -ne 0 ]
+  # CAD venv never lives under /data; out-of-scope EDA packages stay out
+  run grep -E '/data/cad-venv|cad-venv.*=/data' <<<"$DF_CODE"
+  [ "$status" -ne 0 ]
+  run grep -iE '(kicad|ngspice|klayout|gdstk)' <<<"$DF_CODE"
+  [ "$status" -ne 0 ]
 }

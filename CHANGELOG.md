@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.68] - 2026-12-06
+
+### Added
+- Rust hardware and native FFI build dependencies are now baked into the image via Debian bookworm apt (`pkg-config`, `libudev-dev`, `libusb-1.0-0-dev`, `cmake`, `clang`, `libclang-dev`) so crates such as `serialport`, `bindgen`, and `ort` build without runtime `apt-get` installs.
+- ARM64 cross-compilation is now baked alongside Rust 1.100.1: the `rust-toolchain` stage adds `aarch64-unknown-linux-gnu` via `rustup target add`, and on non-arm64 hosts the final stage installs `gcc-aarch64-linux-gnu` and `libc6-dev-arm64-cross` and writes `/.cargo/config.toml` (`[target.aarch64-unknown-linux-gnu] linker = "aarch64-linux-gnu-gcc"`). Because OpenClaw's host-exec sanitizer strips `CARGO_HOME` and blocks `CARGO_TARGET_*_LINKER` env overrides, putting the default linker in `/.cargo/config.toml` makes `cargo build --target aarch64-unknown-linux-gnu` work out of the box in agent exec, Render Shell, and cron while still letting any project `.cargo/config.toml` or `/data/.cargo/config.toml` override it.
+- A container-scoped parametric CAD Python 3.11 virtual environment is now baked at `/usr/local/cad-venv` (never under `/data`, root-owned `go-w`) with wheel-only pinned `cadquery` 2.8.0, `trimesh` 5.2.2, and `numpy` 2.4.6 (pinned in `baked-tools.env`) plus headless OpenGL/X11 runtime libraries (`libgl1`, `libglu1-mesa`, `libxrender1`). It is invoked via `cad-python` (`/usr/local/bin/cad-python`, plus `/usr/bin/cad-python` for cron), which runs without `VIRTUAL_ENV` or `PYTHONPATH` and survives OpenClaw's sanitized exec environment. The build smoke verifies STEP, STL, SVG, and DXF export plus watertight `trimesh` volume validation.
+- AlphaClaw stays pinned at v0.10.372 (d77633f1) on OpenClaw 2026.12.3 and `node:24-bookworm-slim`, with no data migration.
+- Cost: +2,709.9 MB (+2,584.4 MiB) unpacked rootfs on amd64 (`3,073.7 MB -> 5,783.6 MB` OCI unpacked layer content sum: +682.1 MB apt layer for hardware/FFI dev packages, ARM64 cross-compiler, and CAD GL/X11 libs; +170.1 MB `/usr/local/rustup` for `aarch64-unknown-linux-gnu`; +1,857.8 MB `/usr/local/cad-venv`) and +755.7 MB (+720.7 MiB) compressed registry pull size (`1,162.7 MB -> 1,918.4 MB`: +188.5 MB apt, +51.4 MB ARM64 target, +515.8 MB CAD venv; local containerd store `docker images`: `4.41 GB -> 7.93 GB`). Because `cad-venv` sits above `COPY package.json ./` and reads only the split `/cad.env` pins, future AlphaClaw pin bumps reuse it from cache.
+
 ## [2.0.0.67] - 2026-12-06
 
 ### Changed
