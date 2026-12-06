@@ -59,7 +59,7 @@ setup_file() {
   # shellcheck disable=SC1091
   . "$REPO/baked-tools.env"
   set +a
-  for k in CADDY_VERSION TAILSCALE_VERSION BUN_VERSION MONOLITH_VERSION NGROK_VERSION GH_VERSION PG_MAJOR; do
+  for k in CADDY_VERSION TAILSCALE_VERSION BUN_VERSION MONOLITH_VERSION NGROK_VERSION GH_VERSION RUST_VERSION PG_MAJOR; do
     [ -n "${!k}" ] || { echo "baked-tools.env is missing $k" >&2; return 1; }
   done
   ARCH="$(docker run --rm "$IMAGE" dpkg --print-architecture)"
@@ -156,7 +156,7 @@ teardown_file() {
   run offline 'echo "$GH_CONFIG_DIR"'
   [ "$output" = "/data/.config/gh" ]
   run offline 'echo "$ALPHACLAW_GATEWAY_ENV_PASSTHROUGH"'
-  [ "$output" = "GH_CONFIG_DIR" ]
+  [ "$output" = "GH_CONFIG_DIR,RUSTUP_HOME,CARGO_HOME" ]
   # no login is baked into the image
   run offline 'gh auth status >/dev/null 2>&1; echo "exit=$?"'
   [ "$output" = "exit=1" ]
@@ -180,6 +180,78 @@ teardown_file() {
   [ "$output" = "ngrok version ${NGROK_VERSION}" ]
   run offline 'command -v ngrok'
   [ "$output" = "/usr/local/bin/ngrok" ]
+}
+
+@test "rust: pinned minimal toolchain on PATH (non-login, login, and gateway env), compiles and links offline" {
+  run offline 'command -v rustc && command -v cargo && printf "%s|%s\n" "$RUSTUP_HOME" "$CARGO_HOME"'
+  [ "$status" -eq 0 ]
+  [ "$output" = $'/usr/local/cargo/bin/rustc\n/usr/local/cargo/bin/cargo\n/usr/local/rustup|/usr/local/cargo' ]
+  run offline "rustc --version | cut -d' ' -f2"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$RUST_VERSION" ]
+  run offline "cargo --version | cut -d' ' -f2"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$RUST_VERSION" ]
+  # Minimal profile: rustc, cargo, rust-std present; rust-docs absent; no monolith build cache
+  run offline 'rustup component list --installed'
+  [ "$status" -eq 0 ]
+  grep -q '^rustc-' <<<"$output"
+  grep -q '^cargo-' <<<"$output"
+  grep -q '^rust-std-' <<<"$output"
+  run grep -q '^rust-docs-' <<<"$output"
+  [ "$status" -ne 0 ]
+  run offline 'test ! -e /usr/local/cargo/registry && test ! -e /usr/local/cargo/git'
+  [ "$status" -eq 0 ]
+  # Shared libraries resolve for rustup and the active toolchain binaries
+  run offline 'sysroot=$(rustc --print sysroot); for b in /usr/local/cargo/bin/rustup "$sysroot/bin/rustc" "$sysroot/bin/cargo"; do ldd "$b" 2>&1 | sed "s|^|$b: |"; done'
+  [ "$status" -eq 0 ]
+  run grep 'not found' <<<"$output"
+  [ "$status" -ne 0 ] || { echo "unresolved Rust library: $output"; false; }
+  # Login shells (Render Shell tab) keep Rust on PATH after /etc/profile runs
+  run offline 'bash -l -c "command -v rustc && rustc --version | cut -d\" \" -f2 && cargo --version | cut -d\" \" -f2"'
+  [ "$status" -eq 0 ]
+  [ "$output" = $'/usr/local/cargo/bin/rustc\n'"${RUST_VERSION}"$'\n'"${RUST_VERSION}" ]
+  run offline 'sh -l -c "command -v rustc && rustc --version | cut -d\" \" -f2"'
+  [ "$status" -eq 0 ]
+  [ "$output" = $'/usr/local/cargo/bin/rustc\n'"${RUST_VERSION}" ]
+  # AlphaClaw gateway child env filter preserves GH_CONFIG_DIR, RUSTUP_HOME, CARGO_HOME
+  run offline 'node -e "
+    const { filterGatewayChildEnv } = require(\"/app/node_modules/alphaclaw/lib/server/gateway-env-policy\");
+    const { execFileSync } = require(\"node:child_process\");
+    const env = filterGatewayChildEnv({ ...process.env, HOME: \"/data\" }, { logger: {} });
+    if (env.GH_CONFIG_DIR !== \"/data/.config/gh\") throw new Error(\"missing GH_CONFIG_DIR\");
+    if (env.RUSTUP_HOME !== \"/usr/local/rustup\") throw new Error(\"missing RUSTUP_HOME\");
+    if (env.CARGO_HOME !== \"/usr/local/cargo\") throw new Error(\"missing CARGO_HOME\");
+    const r = execFileSync(\"rustc\", [\"--version\"], { env, encoding: \"utf8\" }).trim().split(\" \")[1];
+    const c = execFileSync(\"cargo\", [\"--version\"], { env, encoding: \"utf8\" }).trim().split(\" \")[1];
+    console.log(r + \"|\" + c);
+  "'
+  [ "$status" -eq 0 ] || { echo "gateway env check failed: $output"; false; }
+  [ "$output" = "${RUST_VERSION}|${RUST_VERSION}" ]
+  # Compile, link, and execute both raw rustc and a cargo crate offline (--network none)
+  run offline 'set -eu
+    d=$(mktemp -d)
+    trap "rm -rf \"$d\"" EXIT
+    printf "fn main() { println!(\"hello-rustc\"); }\n" > "$d/main.rs"
+    rustc "$d/main.rs" -o "$d/hello"
+    "$d/hello"
+    cargo new --offline --vcs none --quiet "$d/app"
+    cargo build --offline --quiet --manifest-path "$d/app/Cargo.toml"
+    "$d/app/target/debug/app"
+  '
+  [ "$status" -eq 0 ] || { echo "offline compile/link smoke failed: $output"; false; }
+  [ "$output" = $'hello-rustc\nHello, world!' ]
+  # Also verify compile, link, and execute inside a booted container with an ext4 /data volume
+  # ($C_BOOT uses --tmpfs /data which Docker mounts noexec; Render's /data disk is ext4 exec)
+  run docker exec "$C_REUSE" sh -c 'set -eu
+    d=$(mktemp -d)
+    trap "rm -rf \"$d\"" EXIT
+    printf "fn main() { println!(\"hello-boot\"); }\n" > "$d/main.rs"
+    rustc "$d/main.rs" -o "$d/hello"
+    "$d/hello"
+  '
+  [ "$status" -eq 0 ] || { echo "booted compile/link smoke failed: $output"; false; }
+  [ "$output" = "hello-boot" ]
 }
 
 @test "X11 tools: all 37 binaries resolve and Xvfb serves a display the utilities can query, offline" {
@@ -308,7 +380,8 @@ teardown_file() {
 }
 
 @test "build tooling and service scaffolding never reach the runtime image" {
-  for p in gpg cargo rustc; do
+  # gpg is purged after importing the PGDG key; rustc/cargo are intentionally baked.
+  for p in gpg; do
     run offline "command -v $p"
     [ "$status" -ne 0 ]
   done
@@ -436,7 +509,7 @@ teardown_file() {
   run docker exec "$C_BOOT" sh -c 'cat /etc/crontab /etc/cron.d/* 2>/dev/null; crontab -l 2>/dev/null; true'
   [ "$status" -eq 0 ]
   CRON="$output"
-  run grep -Ew 'caddy|tailscale|tailscaled|monolith|bun|bunx|psql|pg_dump|pg_restore|ngrok|Xvfb|xvfb-run' <<<"$CRON"
+  run grep -Ew 'caddy|tailscale|tailscaled|monolith|bun|bunx|psql|pg_dump|pg_restore|ngrok|Xvfb|xvfb-run|rustc|cargo|rustup' <<<"$CRON"
   [ "$status" -ne 0 ]
 }
 

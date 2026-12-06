@@ -37,7 +37,7 @@ npm run test:all  # everything
 - **Contract's baked-tools suite** (`tools.bats`) is derive-from-source: it
   parses `baked-tools.env` (concrete versions, hex checksums of the right
   length, every key referenced by the Dockerfile), checks the
-  `pins`/`tools`/`monolith-build` stages and the layer order by line number
+  `pins`/`tools`/`rust-toolchain`/`monolith-build` stages and the layer order by line number
   (apt/PGDG above the npm layers; tool `COPY --from` lines between the shim
   RUN and `COPY start.sh`), forbids `ARG` and `latest`, requires one checksum
   check per download and the PGDG fingerprint/`signed-by`/client-only/purge-`gpg`
@@ -104,7 +104,7 @@ npm run test:all  # everything
     (`/app/node_modules/.bin/openclaw` still wins), functional checks
     (`git lfs` commit lands an object under `.git/lfs/objects`, `caddy
     validate`, `jq`, `openssl`, `flock`), and the negatives (no `postgres`
-    server binary, no `gpg`/`cargo`/`rustc`, no systemd units for tailscaled). It
+    server binary, no `gpg`, no systemd units for tailscaled), plus the baked minimal Rust toolchain (`rustc` + `cargo` on default/login/gateway PATH and an offline compile/link/run smoke). It
     proves the **checksum-mismatch build gate** by mutating the Caddy
     checksums in a throwaway build context holding only `Dockerfile`,
     `.dockerignore` and `baked-tools.env`, and asserting `docker build
