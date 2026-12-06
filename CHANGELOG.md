@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.67] - 2026-12-06
+
+### Changed
+- AlphaClaw is pinned to v0.10.372 (d77633f1), still on OpenClaw 2026.12.3, so there is no OpenClaw upgrade or data migration from 2.0.0.66. Interactive API writes (`PUT`/`PATCH /api/env`, `POST /api/browse/git-sync`, and manual `POST /api/watchdog/repair`) now cap box-lock waits at 5 seconds (returning `409 box_locked` instead of timing out), cap `/api/env` gateway lifecycle lock waits at 10 seconds (`409 operation_in_progress`), acquire the box lock before reading `.env` so `PATCH` preserves unrelated keys changed by the previous lock holder (`PUT` still replaces the editable set), and cancel pending lock waits when the HTTP client disconnects. The previous pin was v0.10.371 (35c9087d).
+
 ## [2.0.0.66] - 2026-12-06
 
 ### Added
