@@ -351,13 +351,27 @@ teardown_file() {
       execFileSync("cargo", ["new", "--offline", "--vcs", "none", "--quiet", cronApp], { env: cronEnv });
       execFileSync("cargo", ["build", "--offline", "--quiet", "--manifest-path", path.join(cronApp, "Cargo.toml")], { env: cronEnv });
       const cronOut = execFileSync(path.join(cronApp, "target", "debug", "cron-app"), [], { env: cronEnv, encoding: "utf8" }).trim();
-      console.log(out + "\n" + cargoVer + "\n" + cronOut);
+      // OpenClaw host-exec preserves RUSTUP_HOME=/usr/local/rustup and HOME=/data
+      // while stripping CARGO_HOME: prove cargo still compiles, links, and runs.
+      const hadDataCargo = fs.existsSync("/data/.cargo");
+      const hostExecEnv = { ...childEnv, HOME: "/data" };
+      delete hostExecEnv.CARGO_HOME;
+      let agentOut;
+      try {
+        const agentApp = path.join(dir, "agent-app");
+        execFileSync("cargo", ["new", "--offline", "--vcs", "none", "--quiet", agentApp], { env: hostExecEnv });
+        execFileSync("cargo", ["build", "--offline", "--quiet", "--manifest-path", path.join(agentApp, "Cargo.toml")], { env: hostExecEnv });
+        agentOut = execFileSync(path.join(agentApp, "target", "debug", "agent-app"), [], { env: hostExecEnv, encoding: "utf8" }).trim();
+      } finally {
+        if (!hadDataCargo) fs.rmSync("/data/.cargo", { recursive: true, force: true });
+      }
+      console.log(out + "\n" + cargoVer + "\n" + cronOut + "\n" + agentOut);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   '
   [ "$status" -eq 0 ] || { echo "booted compile/link smoke failed: $output"; false; }
-  [ "$output" = $'hello-boot\n'"${RUST_VERSION}"$'\nHello, world!' ]
+  [ "$output" = $'hello-boot\n'"${RUST_VERSION}"$'\nHello, world!\nHello, world!' ]
 }
 
 @test "X11 tools: all 37 binaries resolve and Xvfb serves a display the utilities can query, offline" {
