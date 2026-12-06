@@ -7,4 +7,5 @@
 !start.sh
 !failure-server.js
 !baked-tools.env
+!cad-requirements.txt
 !debug-start.sh

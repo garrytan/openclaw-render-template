@@ -1,62 +1,72 @@
 # Image build pipeline (keep this diagram in sync with the stages below; see
 # CLAUDE.md "Baked tools"):
 #
-#  baked-tools.env (repo; the single pin source: versions, checksums, MONOLITH_REV, PG_MAJOR)
+#  baked-tools.env (repo; the single pin source: versions, checksums, MONOLITH_REV, PG_MAJOR, CAD*)
 #       │ COPY                                   │ COPY
 #       ▼                                        ▼
 #  ┌─ stage pins (node:24-bookworm-slim) ┐  ┌─ stage tools (node:24-bookworm-slim) ─────────────┐
 #  │ /monolith.env = MONOLITH_* lines     │  │ apt: ca-certificates curl unzip (build-only)      │
 #  │ /pg.env       = PG_MAJOR line        │  │ . baked-tools.env → arch case → dl() + sha*sum -c │
-#  │ (each file changes only when its own │  │  → /out/usr/local/bin/{caddy,tailscale,tailscaled,│
-#  │  pins change, so downstream caches   │  │     bun,bunx→bun,ngrok,gh} ;                      │
-#  │                                      │  │     /out/etc/baked-tools.env                      │
-#  │  survive unrelated pin bumps)        │  └─────────────────────────┬─────────────────────────┘
-#  └──────┬─────────────────┬────────────┘                            │
-#         │ /monolith.env   │ /pg.env                                  │
-#         ▼                 │                                          │
-#  ┌─ stage rust-toolchain (rust:<pinned digest>) ──┐                  │
-#  │ minimal profile: /usr/local/{rustup,cargo}     │                  │
-#  │ (chmod -R go-w so toolchain isn't 0777)        │                  │
-#  └──────┬─────────────────────────────────────────┘                  │
-#         │ FROM rust-toolchain                                        │
-#         ▼                                                            │
-#  ┌─ stage monolith-build (FROM rust-toolchain) ────┐                 │
-#  │ apt: perl make ; cargo install --git Y2Z/monolith│                │
-#  │   --rev $MONOLITH_REV --locked → /opt/monolith  │                 │
-#  └──────┬──────────────────────────────────────────┘                 │
-#         │                 │                                          │
-#  ┌─ final (node:24-bookworm-slim) ─┼─ layer order is load-bearing ───┼──┐
-#  │ 1 apt line (git curl … tmux)                UNCHANGED             │  │
-#  │ 2 NEW apt/PGDG RUN (reads /pg.env): ca-certificates openssl gpg   │  │
-#  │   jq git-lfs psmisc util-linux; PGDG key fingerprint check;       │  │
-#  │   poppler-utils fontconfig fonts-noto-cjk (PDF text, CJK fonts);  │  │
-#  │   ffmpeg (ffmpeg, ffprobe: audio and video jobs);                 │  │
-#  │   zstd unzip zip xz-utils sqlite3 ripgrep imagemagick (archive,   │  │
-#  │   search, database and image tools for the agent);                │  │
-#  │   libatk1.0-0 libatk-bridge2.0-0 libcups2 libxcomposite1          │  │
-#  │   libxdamage1 libatspi2.0-0 libnss3 libnspr4 libgbm1              │  │
-#  │   libxkbcommon0 libxrandr2 libasound2 libpango-1.0-0 libcairo2    │  │
-#  │   (runtime libraries for a Chrome kept on /data);                 │  │
-#  │   xvfb xauth x11-utils x11-xkb-utils xfonts-utils (a virtual      │  │
-#  │   X display for the agent's headed browser; every binary          │  │
-#  │   checked with command -v, xvfb-run smoke);                       │  │
-#  │   postgresql-client-$PG_MAJOR (client only);                      │  │
-#  │   purge gpg; git lfs install --system; smoke   (ABOVE npm layers: │  │
-#  │   alphaclaw pin bumps never re-fetch apt or move the PG minor)    │  │
-#  │ 3 npm -g claude-code@pin; npm -g @circleback/cli@pin              │  │
-#  │ 3b COPY --from=rust-toolchain /usr/local/{rustup,cargo} +         │  │
-#  │    ENV RUSTUP_HOME/CARGO_HOME/PATH + /etc/profile.d/rust.sh       │  │
-#  │    (ABOVE package.json so alphaclaw bumps never re-copy Rust)     │  │
-#  │ 4 COPY package.json; npm install            UNCHANGED             │  │
-#  │ 5 shims (/usr/bin/{openclaw,alphaclaw,claude,rustc,cargo},        │  │
-#  │    /usr/local/bin/{openclaw,alphaclaw} symlinks)                  │  │
-#  │ 6 NEW COPY --from=tools bins + /etc/baked-tools.env  ◄────────────┼──┘
-#  │       COPY --from=monolith-build monolith            ◄────────────┘
-#  │   RUN . /etc/baked-tools.env; every tool --version == pin +       │
-#  │       rustc compile/link smoke (fails the build)                  │
+#  │ /cad.env      = CADQUERY/TRIMESH/    │  │  → /out/usr/local/bin/{caddy,tailscale,tailscaled,│
+#  │                 NUMPY_VERSION lines  │  │     bun,bunx→bun,ngrok,gh} ;                      │
+#  │ (each file changes only when its own │  │     /out/etc/baked-tools.env                      │
+#  │  pins change, so downstream caches   │  └─────────────────────────┬─────────────────────────┘
+#  │  survive unrelated pin bumps)        │                            │
+#  └──────┬─────────────────┬───────┬─────┘                            │
+#         │ /monolith.env   │/pg.env│ /cad.env                         │
+#         ▼                 │       ▼                                  │
+#  ┌─ stage rust-toolchain (rust:<pinned digest>) ──┐  ┌─ stage cad-venv (node:24-bookworm-slim) ─┐
+#  │ minimal profile + aarch64-unknown-linux-gnu    │  │ apt: python3 python3-venv (build-only)   │
+#  │ /usr/local/{rustup,cargo} (chmod -R go-w)      │  │ pip --only-binary=:all: --require-hashes │
+#  └──────┬─────────────────────────────────────────┘  │   --no-deps -r cad-requirements.txt      │
+#                                                      │   + pip check → /usr/local/cad-venv(go-w)│
+#         │ FROM rust-toolchain                        └──────────────────────────┬───────────────┘
+#         ▼                                                                       │
+#  ┌─ stage monolith-build (FROM rust-toolchain) ────┐                            │
+#  │ apt: perl make ; cargo install --git Y2Z/monolith│                           │
+#  │   --rev $MONOLITH_REV --locked → /opt/monolith  │                            │
+#  └──────┬──────────────────────────────────────────┘                            │
+#         │                 │                                                     │
+#  ┌─ final (node:24-bookworm-slim) ─┼─ layer order is load-bearing ──────────────┼──┐
+#  │ 1 apt line (git curl … tmux)                UNCHANGED                        │  │
+#  │ 2 NEW apt/PGDG RUN (reads /pg.env): ca-certificates openssl gpg              │  │
+#  │   jq git-lfs psmisc util-linux; PGDG key fingerprint check;                  │  │
+#  │   poppler-utils fontconfig fonts-noto-cjk (PDF text, CJK fonts);             │  │
+#  │   ffmpeg (ffmpeg, ffprobe: audio and video jobs);                            │  │
+#  │   zstd unzip zip xz-utils sqlite3 ripgrep imagemagick (archive,              │  │
+#  │   search, database and image tools for the agent);                           │  │
+#  │   libatk1.0-0 libatk-bridge2.0-0 libcups2 libxcomposite1                     │  │
+#  │   libxdamage1 libatspi2.0-0 libnss3 libnspr4 libgbm1                         │  │
+#  │   libxkbcommon0 libxrandr2 libasound2 libpango-1.0-0 libcairo2               │  │
+#  │   (runtime libraries for a Chrome kept on /data);                            │  │
+#  │   pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev           │  │
+#  │   (Rust hardware/USB/FFI/bindgen/ONNX native build dependencies);            │  │
+#  │   gcc-aarch64-linux-gnu libc6-dev-arm64-cross (non-arm64 hosts only:         │  │
+#  │   ARM64 cross-compiler and sysroot for aarch64-unknown-linux-gnu);           │  │
+#  │   libgl1 libglu1-mesa libxrender1 (headless GL/X11 libs for cad-venv);       │  │
+#  │   xvfb xauth x11-utils x11-xkb-utils xfonts-utils (a virtual                 │  │
+#  │   X display for the agent's headed browser; every binary                     │  │
+#  │   checked with command -v, xvfb-run smoke);                                  │  │
+#  │   postgresql-client-$PG_MAJOR (client only);                                 │  │
+#  │   purge gpg; git lfs install --system; smoke   (ABOVE npm layers:            │  │
+#  │   alphaclaw pin bumps never re-fetch apt or move the PG minor)               │  │
+#  │ 3 npm -g claude-code@pin; npm -g @circleback/cli@pin                         │  │
+#  │ 3b COPY --from=rust-toolchain /usr/local/{rustup,cargo} +                    │  │
+#  │    ENV RUSTUP_HOME/CARGO_HOME/PATH + /etc/profile.d/rust.sh +                │  │
+#  │    /usr/local/cargo/bin/rustc fallback wrapper (non-arm64 aarch64 linker)    │  │
+#  │ 3c COPY --from=cad-venv /usr/local/cad-venv /usr/local/cad-venv  ◄───────────┘  │
+#  │    (3b + 3c sit ABOVE package.json so alphaclaw bumps reuse both layers)        │
+#  │ 4 COPY package.json; npm install            UNCHANGED                           │
+#  │ 5 shims (/usr/bin/{openclaw,alphaclaw,claude,rustc,cargo,cad-python},           │
+#  │    /usr/local/bin/cad-python wrapper, /usr/local/bin/{openclaw,alphaclaw})      │
+#  │ 6 NEW COPY --from=tools bins + /etc/baked-tools.env  ◄──────────────────────────┘
+#  │       COPY --from=monolith-build monolith            ◄──────────────────────────┘
+#  │   RUN . /etc/baked-tools.env; every tool --version == pin +                     │
+#  │       rustc host + aarch64 cross-compile ELF smoke + cad-python STEP/STL/       │
+#  │       SVG/DXF + trimesh smoke (fails the build)                                 │
 #  │ 7 COPY start.sh, failure-server.js; ENV PATH/TMPDIR…; mkdir /data/tmp;
 #  │   EXPOSE 3000; ENTRYPOINT tini -g; CMD /start.sh   UNCHANGED
-#  └──────────────────────────────────────────────────────────────────────┘
+#  └─────────────────────────────────────────────────────────────────────────────────┘
 #  Nothing in the image or start.sh launches tailscaled/caddy; no new ports or cron.
 #  ENV adds GH_CONFIG_DIR=/data/.config/gh (gh's login survives redeploys),
 #  RUSTUP_HOME=/usr/local/rustup, CARGO_HOME=/usr/local/cargo (container-scoped
@@ -70,7 +80,8 @@ FROM node:24-bookworm-slim AS pins
 COPY baked-tools.env /baked-tools.env
 RUN set -eu; \
     grep '^MONOLITH_' /baked-tools.env > /monolith.env; test -s /monolith.env; \
-    grep '^PG_MAJOR=' /baked-tools.env > /pg.env; test -s /pg.env
+    grep '^PG_MAJOR=' /baked-tools.env > /pg.env; test -s /pg.env; \
+    grep -E '^(CADQUERY|TRIMESH|NUMPY)_VERSION=' /baked-tools.env > /cad.env; test -s /cad.env
 
 # --- stage tools: download + checksum-verify the static release binaries (build tooling stays here)
 FROM node:24-bookworm-slim AS tools
@@ -115,13 +126,18 @@ RUN set -eu; \
     cd /; rm -rf "$work"
 
 # --- stage rust-toolchain: digest-pinned multi-arch minimal Rust toolchain
-# (rustc, cargo, rust-std, rustup; no rust-docs). Shared by monolith-build and
-# the runtime image so monolith's crates.io cache never enters the final image.
+# (rustc, cargo, rust-std, rustup; no rust-docs) plus the aarch64-unknown-linux-gnu
+# cross-compilation target. Shared by monolith-build and the runtime image so
+# monolith's crates.io cache never enters the final image.
 FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS rust-toolchain
-# Upstream rust images chmod -R a+w /usr/local/{rustup,cargo}; strip group/world
-# write bits before copying into the final image so nothing can drop a rogue binary
-# into /usr/local/cargo/bin while keeping every file readable/executable.
-RUN chmod -R go-w /usr/local/rustup /usr/local/cargo
+# Add the ARM64 Linux GNU target (no-op on native arm64 builds) and strip
+# upstream's group/world write bits before copying into the final image so
+# nothing can drop a rogue binary into /usr/local/cargo/bin while keeping
+# every file readable/executable.
+RUN set -eu; \
+    rustup target add aarch64-unknown-linux-gnu; \
+    rm -rf /usr/local/rustup/downloads /usr/local/rustup/tmp; \
+    chmod -R go-w /usr/local/rustup /usr/local/cargo
 
 # --- stage monolith-build: the upstream aarch64 prebuilt links libssl1.1 (absent from
 # bookworm), so monolith is compiled from the pinned git commit on every arch. Default
@@ -133,6 +149,25 @@ RUN set -eu; \
     . /monolith.env; \
     cargo install --git https://github.com/Y2Z/monolith --rev "$MONOLITH_REV" --locked --root /opt/monolith monolith; \
     test "$(/opt/monolith/bin/monolith --version)" = "monolith ${MONOLITH_VERSION}"
+
+# --- stage cad-venv: container-scoped parametric CAD Python venv (cadquery,
+# trimesh, numpy + full transitive closure hash-locked in cad-requirements.txt;
+# wheel-only on Debian bookworm Python 3.11; never under /data).
+# apt runs before COPY so lockfile bumps reuse the apt layer, and keying only on
+# /cad.env + cad-requirements.txt keeps python3-venv out of the final image and
+# lets unrelated tool or alphaclaw pin bumps reuse this cached layer.
+FROM node:24-bookworm-slim AS cad-venv
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 python3-venv && rm -rf /var/lib/apt/lists/*
+COPY --from=pins /cad.env /cad.env
+COPY cad-requirements.txt /cad-requirements.txt
+RUN set -eu; \
+    . /cad.env; \
+    python3 -m venv /usr/local/cad-venv; \
+    /usr/local/cad-venv/bin/pip install --no-cache-dir --disable-pip-version-check --retries 5 --timeout 60 --only-binary=:all: --require-hashes --no-deps -r /cad-requirements.txt; \
+    /usr/local/cad-venv/bin/pip check; \
+    CADQUERY_VERSION="$CADQUERY_VERSION" TRIMESH_VERSION="$TRIMESH_VERSION" NUMPY_VERSION="$NUMPY_VERSION" /usr/local/cad-venv/bin/python3 -c 'import importlib.metadata as m, os; assert m.version("cadquery") == os.environ["CADQUERY_VERSION"]; assert m.version("trimesh") == os.environ["TRIMESH_VERSION"]; assert m.version("numpy") == os.environ["NUMPY_VERSION"]'; \
+    chmod -R go-w /usr/local/cad-venv; \
+    rm -rf /cad.env /cad-requirements.txt
 
 # --- final image
 FROM node:24-bookworm-slim
@@ -164,6 +199,13 @@ RUN apt-get update && apt-get install -y git curl procps python3 make g++ cron t
 # virtual X display; it apt-installed them on every fresh container until now.
 # xauth is named because xvfb only Recommends it and xvfb-run cannot start without it.
 # The smoke checks all 37 binaries with command -v and opens a display with xvfb-run.
+# pkg-config, libudev-dev, libusb-1.0-0-dev, cmake, clang and libclang-dev satisfy
+# native hardware/USB/FFI/bindgen/ONNX Rust crates (e.g. serialport, bindgen, ort).
+# On non-arm64 hosts, gcc-aarch64-linux-gnu + libc6-dev-arm64-cross provide the
+# ARM64 cross-linker and C sysroot (libc6-dev-arm64-cross is named because
+# --no-install-recommends omits it and linking fails without Scrt1.o/libc.so).
+# libgl1, libglu1-mesa and libxrender1 satisfy the headless OpenCASCADE/VTK shared
+# libraries inside /usr/local/cad-venv.
 # The base is node:24-bookworm-slim, not node:24-slim: a move of the floating tag to
 # a newer Debian would rename several of these packages (the t64 transition) and
 # break every deploy build at once.
@@ -175,7 +217,11 @@ COPY --from=pins /pg.env /opt/pg.env
 RUN set -eu; \
     . /opt/pg.env; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates openssl gpg jq git-lfs psmisc util-linux poppler-utils fontconfig fonts-noto-cjk ffmpeg zstd unzip zip xz-utils sqlite3 ripgrep imagemagick libatk1.0-0 libatk-bridge2.0-0 libcups2 libxcomposite1 libxdamage1 libatspi2.0-0 libnss3 libnspr4 libgbm1 libxkbcommon0 libxrandr2 libasound2 libpango-1.0-0 libcairo2 xvfb xauth x11-utils x11-xkb-utils xfonts-utils; \
+    apt-get install -y --no-install-recommends ca-certificates openssl gpg jq git-lfs psmisc util-linux poppler-utils fontconfig fonts-noto-cjk ffmpeg zstd unzip zip xz-utils sqlite3 ripgrep imagemagick libatk1.0-0 libatk-bridge2.0-0 libcups2 libxcomposite1 libxdamage1 libatspi2.0-0 libnss3 libnspr4 libgbm1 libxkbcommon0 libxrandr2 libasound2 libpango-1.0-0 libcairo2 pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev libgl1 libglu1-mesa libxrender1 xvfb xauth x11-utils x11-xkb-utils xfonts-utils; \
+    arch="$(dpkg --print-architecture)"; \
+    if [ "$arch" != "arm64" ]; then \
+      apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross; \
+    fi; \
     scratch="$(mktemp -d)"; \
     curl -fsSL --retry 5 --retry-all-errors --retry-max-time 180 --connect-timeout 20 -o "$scratch/pgdg.asc" https://www.postgresql.org/media/keys/ACCC4CF8.asc; \
     listing="$(GNUPGHOME="$scratch" gpg --batch --show-keys --with-colons "$scratch/pgdg.asc")"; \
@@ -200,6 +246,14 @@ RUN set -eu; \
     fc-list :lang=ja family | grep -qF "Noto Sans CJK JP"; \
     zstd -V; unzip -v >/dev/null; zip -v >/dev/null; xz -V; sqlite3 -version; rg --version; convert -version; \
     dpkg-query -W libatk1.0-0 libatk-bridge2.0-0 libcups2 libxcomposite1 libxdamage1 libatspi2.0-0 libnss3 libnspr4 libgbm1 libxkbcommon0 libxrandr2 libasound2 libpango-1.0-0 libcairo2; \
+    pkg-config --cflags --libs libudev libusb-1.0 >/dev/null; \
+    cmake --version; clang --version; \
+    libclang_found=0; for f in /usr/lib/llvm-*/lib/libclang.so /usr/lib/*/libclang*.so; do if [ -r "$f" ]; then libclang_found=1; break; fi; done; test "$libclang_found" -eq 1; \
+    dpkg-query -W pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev libgl1 libglu1-mesa libxrender1; \
+    if [ "$arch" != "arm64" ]; then \
+      aarch64-linux-gnu-gcc --version; \
+      dpkg-query -W gcc-aarch64-linux-gnu libc6-dev-arm64-cross; \
+    fi; \
     for b in Xvfb xvfb-run xauth appres editres listres luit viewres xdpyinfo xdriinfo xev xfd xfontsel xkill xlsatoms xlsclients xlsfonts xmessage xprop xvinfo xwininfo setxkbmap xkbbell xkbcomp xkbevd xkbprint xkbvleds xkbwatch bdftopcf bdftruncate fonttosfnt mkfontdir mkfontscale ucs2any update-fonts-alias update-fonts-dir update-fonts-scale; do command -v "$b" >/dev/null || { echo "missing X11 tool: $b" >&2; exit 1; }; done; \
     xvfb-run -a sh -c 'xdpyinfo >/dev/null && xprop -root >/dev/null && xwininfo -root >/dev/null && setxkbmap -print >/dev/null'; \
     i=0; while pgrep -x Xvfb >/dev/null; do i=$((i+1)); [ "$i" -le 100 ] || { echo "Xvfb still running after the smoke" >&2; exit 1; }; sleep 0.1; done; \
@@ -216,12 +270,15 @@ RUN npm install -g @anthropic-ai/claude-code@2.1.281 && npm cache clean --force
 # and record it. Its login stays in the user's ~/.config/circleback, never the image.
 RUN npm install -g @circleback/cli@0.3.6 && npm cache clean --force && command -v circleback && command -v cb && circleback --version && npm ls -g @circleback/cli@0.3.6
 
-# Minimal stable Rust toolchain (rustc, cargo, rust-std, rustup) copied from the
-# untouched rust-toolchain stage under container-scoped paths (never /data, which
-# Render shadows with a runtime disk mount). Sits above COPY package.json so
-# frequent alphaclaw pin bumps never invalidate or re-upload this ~620 MB layer.
-# /etc/profile.d/rust.sh restores /usr/local/cargo/bin on login shells (such as
-# Render's Shell tab) after /etc/profile resets PATH.
+# Minimal stable Rust toolchain (rustc, cargo, rust-std, rustup) plus the
+# aarch64-unknown-linux-gnu target copied from rust-toolchain under container-scoped
+# paths (never /data, which Render shadows with a runtime disk mount). Sits above
+# COPY package.json so frequent alphaclaw pin bumps never invalidate this ~760 MB
+# layer. /etc/profile.d/rust.sh restores /usr/local/cargo/bin on login shells
+# (such as Render's Shell tab) after /etc/profile resets PATH. On non-arm64 hosts,
+# /.cargo/config.toml sets target.aarch64-unknown-linux-gnu.linker so Cargo finds
+# aarch64-linux-gnu-gcc even when OpenClaw's exec sanitizer strips CARGO_HOME and
+# blocks CARGO_TARGET_*_LINKER, while project/user .cargo/config.toml still wins.
 COPY --from=rust-toolchain /usr/local/rustup /usr/local/rustup
 COPY --from=rust-toolchain /usr/local/cargo /usr/local/cargo
 ENV RUSTUP_HOME=/usr/local/rustup
@@ -246,7 +303,57 @@ RUN set -eu; \
       '  *) export PATH="$PATH:/usr/local/cargo/bin" ;;' \
       'esac' \
       > /etc/profile.d/rust.sh; \
-    chmod 0644 /etc/profile.d/rust.sh
+    chmod 0644 /etc/profile.d/rust.sh; \
+    if [ "$(dpkg --print-architecture)" != "arm64" ]; then \
+      test -x /usr/local/cargo/bin/rustup; \
+      rm -f /usr/local/cargo/bin/rustc; \
+      printf '%s\n' \
+        '#!/bin/bash' \
+        'set -eu' \
+        'target=""' \
+        'has_linker=0' \
+        'prev=""' \
+        'for arg in "$@"; do' \
+        '  if [ "$prev" = "--target" ]; then' \
+        '    target="$arg"' \
+        '    prev=""' \
+        '    continue' \
+        '  fi' \
+        '  if [ "$prev" = "-C" ]; then' \
+        '    case "$arg" in' \
+        '      linker=*|linker-flavor=*) has_linker=1 ;;' \
+        '    esac' \
+        '    prev=""' \
+        '    continue' \
+        '  fi' \
+        '  case "$arg" in' \
+        '    --target) prev="--target" ;;' \
+        '    --target=*) target="${arg#--target=}" ;;' \
+        '    -C|--codegen) prev="-C" ;;' \
+        '    -Clinker=*|-Clinker-flavor=*|--codegen=linker=*|--codegen=linker-flavor=*) has_linker=1 ;;' \
+        '  esac' \
+        'done' \
+        'if [ "$target" = "aarch64-unknown-linux-gnu" ] && [ "$has_linker" -eq 0 ]; then' \
+        '  case "${1-}" in' \
+        '    +*)' \
+        '      tc="$1"' \
+        '      shift' \
+        '      exec -a rustc /usr/local/cargo/bin/rustup "$tc" -C linker=/usr/bin/aarch64-linux-gnu-gcc "$@"' \
+        '      ;;' \
+        '    *)' \
+        '      exec -a rustc /usr/local/cargo/bin/rustup -C linker=/usr/bin/aarch64-linux-gnu-gcc "$@"' \
+        '      ;;' \
+        '  esac' \
+        'fi' \
+        'exec -a rustc /usr/local/cargo/bin/rustup "$@"' \
+        > /usr/local/cargo/bin/rustc; \
+      chmod 0755 /usr/local/cargo/bin/rustc; \
+    fi
+
+# Container-scoped parametric CAD Python venv (cadquery, trimesh, numpy; never
+# under /data, which Render shadows with a runtime disk mount). Sits above COPY
+# package.json so frequent alphaclaw pin bumps never invalidate this layer.
+COPY --from=cad-venv /usr/local/cad-venv /usr/local/cad-venv
 
 WORKDIR /app
 
@@ -258,13 +365,17 @@ RUN printf '#!/bin/sh\nexec /app/node_modules/.bin/openclaw "$@"\n' > /usr/bin/o
  && printf '#!/bin/sh\nexec /usr/local/bin/claude "$@"\n' > /usr/bin/claude \
  && printf '#!/bin/sh\nexec /usr/local/cargo/bin/rustc "$@"\n' > /usr/bin/rustc \
  && printf '#!/bin/sh\nexec /usr/local/cargo/bin/cargo "$@"\n' > /usr/bin/cargo \
- && chmod +x /usr/bin/openclaw /usr/bin/alphaclaw /usr/bin/claude /usr/bin/rustc /usr/bin/cargo \
+ && printf '%s\n' '#!/bin/sh' 'if [ -z "${MPLCONFIGDIR:-}" ] && [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ]' 'then' '  export MPLCONFIGDIR="${TMPDIR%/}/matplotlib"' 'fi' 'exec /usr/local/cad-venv/bin/python3 "$@"' > /usr/local/bin/cad-python \
+ && printf '#!/bin/sh\nexec /usr/local/bin/cad-python "$@"\n' > /usr/bin/cad-python \
+ && chmod +x /usr/bin/openclaw /usr/bin/alphaclaw /usr/bin/claude /usr/bin/rustc /usr/bin/cargo /usr/local/bin/cad-python /usr/bin/cad-python \
  && ln -sf /app/node_modules/.bin/openclaw /usr/local/bin/openclaw \
  && ln -sf /app/node_modules/.bin/alphaclaw /usr/local/bin/alphaclaw \
  && /usr/bin/openclaw --version \
  && /usr/bin/claude --version \
  && /usr/bin/rustc --version \
- && /usr/bin/cargo --version
+ && /usr/bin/cargo --version \
+ && /usr/local/bin/cad-python --version \
+ && /usr/bin/cad-python --version
 
 # Baked static tools land BELOW the npm layers (a tool bump never re-resolves app
 # deps) and ABOVE the script COPYs (a start.sh hotfix never re-downloads tools).
@@ -286,11 +397,24 @@ RUN set -eu; \
     test "$(gh --version | head -n1 | cut -d' ' -f3)" = "${GH_VERSION}"; \
     test "$(rustc --version | cut -d' ' -f2)" = "${RUST_VERSION}"; \
     test "$(cargo --version | cut -d' ' -f2)" = "${RUST_VERSION}"; \
+    rustup target list --installed | grep -qx 'aarch64-unknown-linux-gnu'; \
+    cargo_before="$(ls -A /usr/local/cargo | LC_ALL=C sort)"; \
     scratch="$(mktemp -d)"; \
     printf 'fn main() { println!("ok"); }\n' > "$scratch/main.rs"; \
     rustc "$scratch/main.rs" -o "$scratch/hello"; \
     test "$("$scratch/hello")" = "ok"; \
-    rm -rf "$scratch"
+    rustc --target aarch64-unknown-linux-gnu "$scratch/main.rs" -o "$scratch/hello-arm64"; \
+    node -e 'const b = require("node:fs").readFileSync(process.argv[1]); if (b[0]!==0x7f||b[1]!==0x45||b[2]!==0x4c||b[3]!==0x46||b[4]!==2||b.readUInt16LE(18)!==0xb7) process.exit(1);' "$scratch/hello-arm64"; \
+    cargo new --offline --vcs none --quiet "$scratch/arm64app"; \
+    cargo build --offline --quiet --target aarch64-unknown-linux-gnu --manifest-path "$scratch/arm64app/Cargo.toml"; \
+    node -e 'const b = require("node:fs").readFileSync(process.argv[1]); if (b[0]!==0x7f||b[1]!==0x45||b[2]!==0x4c||b[3]!==0x46||b[4]!==2||b.readUInt16LE(18)!==0xb7) process.exit(1);' "$scratch/arm64app/target/aarch64-unknown-linux-gnu/debug/arm64app"; \
+    mkdir -p "$scratch/home"; \
+    env -u CARGO_HOME HOME="$scratch/home" cargo build --offline --quiet --target aarch64-unknown-linux-gnu --manifest-path "$scratch/arm64app/Cargo.toml" --target-dir "$scratch/arm64-stripped"; \
+    node -e 'const b = require("node:fs").readFileSync(process.argv[1]); if (b[0]!==0x7f||b[1]!==0x45||b[2]!==0x4c||b[3]!==0x46||b[4]!==2||b.readUInt16LE(18)!==0xb7) process.exit(1);' "$scratch/arm64-stripped/aarch64-unknown-linux-gnu/debug/arm64app"; \
+    test "$(command -v cad-python)" = "/usr/local/bin/cad-python"; \
+    env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$scratch/home" CADQUERY_VERSION="$CADQUERY_VERSION" TRIMESH_VERSION="$TRIMESH_VERSION" NUMPY_VERSION="$NUMPY_VERSION" OUT_DIR="$scratch/cad" cad-python -c 'import os, sys, cadquery as cq, trimesh, numpy as np; assert sys.prefix == "/usr/local/cad-venv", sys.prefix; assert cq.__version__ == os.environ["CADQUERY_VERSION"], cq.__version__; assert trimesh.__version__ == os.environ["TRIMESH_VERSION"], trimesh.__version__; assert np.__version__ == os.environ["NUMPY_VERSION"], np.__version__; d = os.environ["OUT_DIR"]; os.makedirs(d, exist_ok=True); wp = cq.Workplane("XY").box(10, 10, 10); outs = {"b.step": "ISO-10303-21", "b.stl": None, "b.svg": "<svg", "b.dxf": "EOF"}; cq.exporters.export(wp, os.path.join(d, "b.step")); cq.exporters.export(wp, os.path.join(d, "b.stl")); cq.exporters.export(wp, os.path.join(d, "b.svg")); cq.exporters.export(wp.section(), os.path.join(d, "b.dxf")); assert all(os.path.getsize(os.path.join(d, k)) > 0 and (tok is None or tok in open(os.path.join(d, k), encoding="utf-8", errors="replace").read()) for k, tok in outs.items()); m = trimesh.load(os.path.join(d, "b.stl")); assert m.is_watertight and abs(m.volume - 1000.0) < 1e-3, (m.is_watertight, m.volume)'; \
+    rm -rf "$scratch" /usr/local/cargo/.global-cache /usr/local/cargo/.package-cache /usr/local/cargo/.package-cache-mutate; \
+    test "$(ls -A /usr/local/cargo | LC_ALL=C sort)" = "$cargo_before"
 
 COPY start.sh /start.sh
 COPY failure-server.js /failure-server.js
