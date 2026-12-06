@@ -241,17 +241,80 @@ teardown_file() {
   '
   [ "$status" -eq 0 ] || { echo "offline compile/link smoke failed: $output"; false; }
   [ "$output" = $'hello-rustc\nHello, world!' ]
-  # Also verify compile, link, and execute inside a booted container with an ext4 /data volume
+  # Verify the booted service environment (/start.sh -> alphaclaw -> gateway)
+  # carries /usr/local/cargo/bin on PATH (after /app/node_modules/.bin) and
+  # RUSTUP_HOME/CARGO_HOME, and compiles, links, and executes under THAT exact
+  # booted env (not merely docker exec's image ENV) on the ext4 /data volume
   # ($C_BOOT uses --tmpfs /data which Docker mounts noexec; Render's /data disk is ext4 exec)
-  run docker exec "$C_REUSE" sh -c 'set -eu
-    d=$(mktemp -d)
-    trap "rm -rf \"$d\"" EXIT
-    printf "fn main() { println!(\"hello-boot\"); }\n" > "$d/main.rs"
-    rustc "$d/main.rs" -o "$d/hello"
-    "$d/hello"
+  run docker exec "$C_REUSE" node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const { execFileSync } = require("node:child_process");
+    const { filterGatewayChildEnv } = require("/app/node_modules/alphaclaw/lib/server/gateway-env-policy");
+
+    const checkPathOrder = (label, p) => {
+      const parts = String(p || "").split(":");
+      const appIdx = parts.indexOf("/app/node_modules/.bin");
+      const cargoIdx = parts.indexOf("/usr/local/cargo/bin");
+      if (appIdx < 0 || cargoIdx < 0 || cargoIdx <= appIdx) {
+        throw new Error(label + " missing /usr/local/cargo/bin after /app/node_modules/.bin: " + p);
+      }
+    };
+
+    const logLines = fs.readFileSync("/data/start.log", "utf8").split("\n").filter((l) => l.startsWith("PATH="));
+    if (!logLines.length) throw new Error("no PATH= line in /data/start.log");
+    checkPathOrder("/data/start.log PATH", logLines[logLines.length - 1].slice("PATH=".length));
+
+    const pids = execFileSync("pgrep", ["-f", "alphaclaw start"], { encoding: "utf8" }).trim().split(/\s+/).filter(Boolean);
+    if (!pids.length) throw new Error("alphaclaw start process not found");
+    const allowed = new Set(["PATH", "RUSTUP_HOME", "CARGO_HOME", "GH_CONFIG_DIR", "ALPHACLAW_GATEWAY_ENV_PASSTHROUGH"]);
+    const booted = {};
+    for (const entry of fs.readFileSync("/proc/" + pids[0] + "/environ", "utf8").split("\0")) {
+      const eq = entry.indexOf("=");
+      if (eq <= 0) continue;
+      const k = entry.slice(0, eq);
+      if (allowed.has(k)) booted[k] = entry.slice(eq + 1);
+    }
+
+    checkPathOrder("booted alphaclaw PATH", booted.PATH);
+    if (booted.RUSTUP_HOME !== "/usr/local/rustup") throw new Error("unexpected booted RUSTUP_HOME=" + booted.RUSTUP_HOME);
+    if (booted.CARGO_HOME !== "/usr/local/cargo") throw new Error("unexpected booted CARGO_HOME=" + booted.CARGO_HOME);
+    if (booted.GH_CONFIG_DIR !== "/data/.config/gh") throw new Error("unexpected booted GH_CONFIG_DIR=" + booted.GH_CONFIG_DIR);
+    const passTokens = String(booted.ALPHACLAW_GATEWAY_ENV_PASSTHROUGH || "").split(/[\s,]+/).filter(Boolean);
+    for (const k of ["GH_CONFIG_DIR", "RUSTUP_HOME", "CARGO_HOME"]) {
+      if (!passTokens.includes(k)) throw new Error("booted ALPHACLAW_GATEWAY_ENV_PASSTHROUGH missing " + k);
+    }
+
+    const etcEnv = fs.readFileSync("/etc/environment", "utf8").split("\n");
+    if (!etcEnv.includes("RUSTUP_HOME=/usr/local/rustup")) throw new Error("/etc/environment missing RUSTUP_HOME");
+    if (!etcEnv.includes("CARGO_HOME=/usr/local/cargo")) throw new Error("/etc/environment missing CARGO_HOME");
+
+    const childEnv = filterGatewayChildEnv(
+      { ...booted, HOME: "/data", TMPDIR: "/data/tmp" },
+      { logger: {}, hatch: { passthrough: booted.ALPHACLAW_GATEWAY_ENV_PASSTHROUGH, unrestricted: false } },
+    );
+    if (childEnv.RUSTUP_HOME !== "/usr/local/rustup") throw new Error("filtered child env missing RUSTUP_HOME");
+    if (childEnv.CARGO_HOME !== "/usr/local/cargo") throw new Error("filtered child env missing CARGO_HOME");
+    if (childEnv.GH_CONFIG_DIR !== "/data/.config/gh") throw new Error("filtered child env missing GH_CONFIG_DIR");
+
+    const which = execFileSync("sh", ["-c", "command -v rustc && command -v cargo"], { env: childEnv, encoding: "utf8" }).trim();
+    if (which !== "/usr/local/cargo/bin/rustc\n/usr/local/cargo/bin/cargo") throw new Error("unexpected booted binary paths: " + which);
+
+    const dir = fs.mkdtempSync("/data/tmp/rust-boot-");
+    try {
+      const src = path.join(dir, "main.rs");
+      const bin = path.join(dir, "hello");
+      fs.writeFileSync(src, "fn main() { println!(\"hello-boot\"); }\n");
+      execFileSync("rustc", [src, "-o", bin], { env: childEnv });
+      const out = execFileSync(bin, [], { env: childEnv, encoding: "utf8" }).trim();
+      const cargoVer = execFileSync("cargo", ["--version"], { env: childEnv, encoding: "utf8" }).trim().split(" ")[1];
+      console.log(out + "\n" + cargoVer);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   '
   [ "$status" -eq 0 ] || { echo "booted compile/link smoke failed: $output"; false; }
-  [ "$output" = "hello-boot" ]
+  [ "$output" = $'hello-boot\n'"${RUST_VERSION}" ]
 }
 
 @test "X11 tools: all 37 binaries resolve and Xvfb serves a display the utilities can query, offline" {

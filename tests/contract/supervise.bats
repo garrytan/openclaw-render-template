@@ -370,3 +370,28 @@ STUB
   [ $(( $(date +%s) - START )) -lt 8 ]
   grep -q "stub: final line" "$T/start.log"
 }
+
+@test "start.sh exports /usr/local/cargo/bin on PATH and merges baked passthrough keys over operator overrides" {
+  cat >"$T/env-stub" <<'STUB'
+#!/bin/bash
+printf 'PATH=%s\nRUSTUP_HOME=%s\nCARGO_HOME=%s\nPASS=%s\n' \
+  "$PATH" "$RUSTUP_HOME" "$CARGO_HOME" "$ALPHACLAW_GATEWAY_ENV_PASSTHROUGH" >"$CAPTURED_ENV"
+echo "env-stub: captured"
+sleep 30
+STUB
+  chmod +x "$T/env-stub"
+  run_supervisor \
+    ALPHACLAW_BIN="$T/env-stub" \
+    CAPTURED_ENV="$T/captured-env" \
+    ALPHACLAW_GATEWAY_ENV_PASSTHROUGH="CUSTOM_KEY RUSTUP_HOME" \
+    RUSTUP_HOME="" \
+    CARGO_HOME=""
+  wait_for_log "env-stub: captured" 20
+  kill -TERM "$SUP_PID"
+  wait "$SUP_PID" || true
+  SUP_PID=""
+  grep -qxF 'PATH=/app/node_modules/.bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' "$T/captured-env"
+  grep -qxF 'RUSTUP_HOME=/usr/local/rustup' "$T/captured-env"
+  grep -qxF 'CARGO_HOME=/usr/local/cargo' "$T/captured-env"
+  grep -qxF 'PASS=CUSTOM_KEY RUSTUP_HOME,GH_CONFIG_DIR,CARGO_HOME' "$T/captured-env"
+}

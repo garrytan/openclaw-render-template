@@ -33,6 +33,14 @@ setup() {
   grep -Eq 'export PATH="/app/node_modules/\.bin:' "$REPO/start.sh"
 }
 
+@test "start.sh: keeps /usr/local/cargo/bin on PATH after /app/node_modules/.bin and preserves baked Rust/passthrough env" {
+  grep -Eq 'export PATH="/app/node_modules/\.bin:/usr/local/cargo/bin:' "$REPO/start.sh"
+  grep -qF 'export RUSTUP_HOME="${RUSTUP_HOME:-/usr/local/rustup}"' "$REPO/start.sh"
+  grep -qF 'export CARGO_HOME="${CARGO_HOME:-/usr/local/cargo}"' "$REPO/start.sh"
+  grep -qF 'for _key in GH_CONFIG_DIR RUSTUP_HOME CARGO_HOME; do' "$REPO/start.sh"
+  grep -qF 'export ALPHACLAW_GATEWAY_ENV_PASSTHROUGH' "$REPO/start.sh"
+}
+
 # --- TMPDIR onto the persistent disk ------------------------------------------
 
 @test "start.sh: exports the TMPDIR/TEMP/TMP trio to /data/tmp" {

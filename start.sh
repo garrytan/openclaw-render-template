@@ -74,9 +74,27 @@ validate_num CUM_BACKOFF_CAP_SECS 30
 validate_num MAX_LOG_BYTES 52428800
 
 # Render's runtime container env can strip PATH down to a narrow set that
-# excludes /usr/bin and /app/node_modules/.bin, which breaks alphaclaw's
-# spawning of openclaw, curl, etc. Force a sensible PATH explicitly.
-export PATH="/app/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# excludes /usr/bin, /app/node_modules/.bin, and /usr/local/cargo/bin, which
+# breaks alphaclaw's spawning of openclaw, curl, rustc, cargo, etc. Force a
+# sensible PATH explicitly, matching the Dockerfile's precedence order.
+export PATH="/app/node_modules/.bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# Keep the baked Rust toolchain homes and baked-tool gateway passthrough keys
+# intact even if Render's runtime or an operator dashboard override changes them.
+export RUSTUP_HOME="${RUSTUP_HOME:-/usr/local/rustup}"
+export CARGO_HOME="${CARGO_HOME:-/usr/local/cargo}"
+_pass_norm="${ALPHACLAW_GATEWAY_ENV_PASSTHROUGH:-}"
+_pass_norm="${_pass_norm//[[:space:]]/,}"
+for _key in GH_CONFIG_DIR RUSTUP_HOME CARGO_HOME; do
+  case ",${_pass_norm}," in
+    *",${_key},"*) ;;
+    *)
+      ALPHACLAW_GATEWAY_ENV_PASSTHROUGH="${ALPHACLAW_GATEWAY_ENV_PASSTHROUGH:+${ALPHACLAW_GATEWAY_ENV_PASSTHROUGH},}${_key}"
+      _pass_norm="${_pass_norm},${_key}"
+      ;;
+  esac
+done
+export ALPHACLAW_GATEWAY_ENV_PASSTHROUGH
 
 # Route temp onto the persistent /data disk instead of ephemeral /tmp. The disk
 # is mounted over /data at runtime, so the Dockerfile's build-time mkdir is
@@ -87,9 +105,10 @@ export TMPDIR=/data/tmp TEMP=/data/tmp TMP=/data/tmp
 mkdir -p "$TMPDIR" 2>/dev/null || true
 chmod 1777 "$TMPDIR" 2>/dev/null || true
 # cron starts its jobs with a minimal environment, so a job an operator or the
-# agent schedules would write to the container's own /tmp. Debian's cron reads
-# /etc/environment through pam_env: put the temp trio there for every job.
-if { grep -vE '^(TMPDIR|TEMP|TMP)=' /etc/environment 2>/dev/null; printf 'TMPDIR=%s\nTEMP=%s\nTMP=%s\n' "$TMPDIR" "$TEMP" "$TMP"; } > /etc/environment.new 2>/dev/null; then
+# agent schedules would write to the container's own /tmp or miss the baked
+# Rust homes. Debian's cron reads /etc/environment through pam_env: put the
+# temp trio and Rust homes there for every job.
+if { grep -vE '^(TMPDIR|TEMP|TMP|RUSTUP_HOME|CARGO_HOME)=' /etc/environment 2>/dev/null; printf 'TMPDIR=%s\nTEMP=%s\nTMP=%s\nRUSTUP_HOME=%s\nCARGO_HOME=%s\n' "$TMPDIR" "$TEMP" "$TMP" "$RUSTUP_HOME" "$CARGO_HOME"; } > /etc/environment.new 2>/dev/null; then
   mv -f /etc/environment.new /etc/environment 2>/dev/null || true
 fi
 
