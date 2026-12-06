@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.65] - 2026-12-06
+
+### Changed
+- AlphaClaw is pinned to v0.10.371 (35c9087d), upgrading bundled OpenClaw from 2026.11.12 to 2026.12.3. The previous pin was v0.10.368 (053f271b).
+- Includes AlphaClaw v0.10.370 (HTTP server keep-alive and headers timeouts raised to 125 s and 130 s to prevent reverse-proxy 502 errors, plus Control UI static asset classification so signed-out asset requests return 401 instead of a login redirect) and v0.10.371 (OpenClaw 2026.12.3 pin update, schema 41 shared auth-store support, restored Linux gateway memory telemetry and foreground gateway process detection, and retirement of the temporary 2026.11.12 Doctor plugin-preparation shim now fixed natively in OpenClaw 2026.12.3).
+- Upgrade notes: first boot performs a one-way database migration (state schema 40 to 41, agent schema 42 to 43). Back up `/data` (and PostgreSQL stores if configured, per the [OpenClaw PostgreSQL backup and restore docs](https://docs.openclaw.ai/gateway/postgresql#capture-both-server-data-and-local-state)) before upgrading, and stop the deployment offline before restoring alongside the previous build to roll back. Hosts with under 8 GiB of RAM default to OpenClaw's `lean` resource profile on 2026.12.3; on instances with sufficient memory, set `gateway.resources.profile` to `"standard"` and restart to opt out (leaving `lean` enabled on small plans avoids out-of-memory restarts).
+
 ## [2.0.0.64] - 2026-12-01
 
 ### Changed

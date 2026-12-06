@@ -20,6 +20,9 @@ PORT=13005
 # end of startup, and a gateway relaunched after an unclean exit is still
 # recovering its agent database at that moment, so it never prints the line.
 GATEWAY_READYZ="http://127.0.0.1:18789/readyz"
+# OpenClaw 2026.12.3+ preserves Linux foreground `openclaw gateway run` argv
+# instead of setting process.title="openclaw-gateway"; match both shapes.
+GATEWAY_PID_PATTERN='(^|[ /])openclaw[^ ]* gateway run( |$)|openclaw-gateway'
 
 _run() {
   docker rm -f "$C" >/dev/null 2>&1 || true
@@ -29,7 +32,7 @@ _run() {
     "$IMAGE" >&2
 }
 
-_gateway_pids() { docker exec "$C" pgrep -f 'openclaw-gateway' 2>/dev/null | tr '\n' ' ' || true; }
+_gateway_pids() { docker exec "$C" pgrep -f "$GATEWAY_PID_PATTERN" 2>/dev/null | paste -sd' ' - || true; }
 
 _wait_gateway_ready() { # [pids the ready gateway must not include]
   local pids p old
@@ -54,7 +57,7 @@ _data() { docker run --rm -v "$V:/data" --entrypoint sh "$IMAGE" -c "$1"; }
 
 setup_file() {
   REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
-  export REPO IMAGE C V PORT GATEWAY_READYZ
+  export REPO IMAGE C V PORT GATEWAY_READYZ GATEWAY_PID_PATTERN
   command -v docker >/dev/null || skip "docker not installed"
   docker info >/dev/null 2>&1 || skip "docker daemon not running"
   docker build -t "$IMAGE" "$REPO" >&2
@@ -73,9 +76,11 @@ teardown_file() {
 
 @test "a SIGKILLed gateway is relaunched by alphaclaw; the container keeps running" {
   before=$(_gateway_pids)
-  gw=$(docker exec "$C" sh -c "pgrep -f 'openclaw-gateway' | head -1")
-  [ -n "$gw" ]
-  docker exec "$C" kill -KILL "$gw"
+  read -r -a gw_pids <<<"$before"
+  [ "${#gw_pids[@]}" -gt 0 ]
+  # Kill all matched gateway PIDs (launcher + worker if compile-cache respawn
+  # is active) so no worker stays orphaned on :18789.
+  docker exec "$C" kill -KILL "${gw_pids[@]}"
   _wait_gateway_ready "$before"
   [ "$(docker inspect -f '{{.State.Running}}' "$C")" = "true" ]
 }
