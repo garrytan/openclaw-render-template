@@ -202,6 +202,10 @@ teardown_file() {
   [ "$status" -ne 0 ]
   run offline 'test ! -e /usr/local/cargo/registry && test ! -e /usr/local/cargo/git'
   [ "$status" -eq 0 ]
+  # Toolchain trees are not group- or world-writable (upstream rust image chmods a+w)
+  run offline 'find /usr/local/rustup /usr/local/cargo ! -type l -perm /0022'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "unexpected group/world-writable Rust paths: $output"; false; }
   # Shared libraries resolve for rustup and the active toolchain binaries
   run offline 'sysroot=$(rustc --print sysroot); for b in /usr/local/cargo/bin/rustup "$sysroot/bin/rustc" "$sysroot/bin/cargo"; do ldd "$b" 2>&1 | sed "s|^|$b: |"; done'
   [ "$status" -eq 0 ]
@@ -255,9 +259,11 @@ teardown_file() {
     const checkPathOrder = (label, p) => {
       const parts = String(p || "").split(":");
       const appIdx = parts.indexOf("/app/node_modules/.bin");
+      const localBinIdx = parts.indexOf("/usr/local/bin");
       const cargoIdx = parts.indexOf("/usr/local/cargo/bin");
-      if (appIdx < 0 || cargoIdx < 0 || cargoIdx <= appIdx) {
-        throw new Error(label + " missing /usr/local/cargo/bin after /app/node_modules/.bin: " + p);
+      const usrBinIdx = parts.indexOf("/usr/bin");
+      if (appIdx < 0 || localBinIdx < 0 || cargoIdx < 0 || usrBinIdx < 0 || !(appIdx < localBinIdx && localBinIdx < cargoIdx && cargoIdx < usrBinIdx)) {
+        throw new Error(label + " unexpected PATH precedence: " + p);
       }
     };
 
@@ -265,7 +271,22 @@ teardown_file() {
     if (!logLines.length) throw new Error("no PATH= line in /data/start.log");
     checkPathOrder("/data/start.log PATH", logLines[logLines.length - 1].slice("PATH=".length));
 
-    const pids = execFileSync("pgrep", ["-f", "alphaclaw start"], { encoding: "utf8" }).trim().split(/\s+/).filter(Boolean);
+    // Locate the real booted alphaclaw process via /proc cmdline tokens,
+    // explicitly excluding this probe and its parent so argv strings never self-match.
+    const selfPids = new Set([String(process.pid), String(process.ppid)]);
+    const pids = [];
+    for (const name of fs.readdirSync("/proc")) {
+      if (!/^\d+$/.test(name) || selfPids.has(name)) continue;
+      let argv;
+      try {
+        argv = fs.readFileSync("/proc/" + name + "/cmdline", "utf8").split("\0").filter(Boolean);
+      } catch {
+        continue;
+      }
+      if (argv.some((arg, i) => (arg === "alphaclaw" || arg.endsWith("/alphaclaw")) && argv[i + 1] === "start")) {
+        pids.push(name);
+      }
+    }
     if (!pids.length) throw new Error("alphaclaw start process not found");
     const allowed = new Set(["PATH", "RUSTUP_HOME", "CARGO_HOME", "GH_CONFIG_DIR", "ALPHACLAW_GATEWAY_ENV_PASSTHROUGH"]);
     const booted = {};
@@ -300,6 +321,23 @@ teardown_file() {
     const which = execFileSync("sh", ["-c", "command -v rustc && command -v cargo"], { env: childEnv, encoding: "utf8" }).trim();
     if (which !== "/usr/local/cargo/bin/rustc\n/usr/local/cargo/bin/cargo") throw new Error("unexpected booted binary paths: " + which);
 
+    const etcMap = {};
+    for (const line of etcEnv) {
+      const eq = line.indexOf("=");
+      if (eq > 0) etcMap[line.slice(0, eq)] = line.slice(eq + 1);
+    }
+    // Cron-equivalent minimal environment: PATH=/usr/bin:/bin + pam_env /etc/environment
+    const cronEnv = {
+      PATH: "/usr/bin:/bin",
+      TMPDIR: etcMap.TMPDIR,
+      TEMP: etcMap.TEMP,
+      TMP: etcMap.TMP,
+      RUSTUP_HOME: etcMap.RUSTUP_HOME,
+      CARGO_HOME: etcMap.CARGO_HOME,
+    };
+    const cronWhich = execFileSync("sh", ["-c", "command -v rustc && command -v cargo"], { env: cronEnv, encoding: "utf8" }).trim();
+    if (cronWhich !== "/usr/bin/rustc\n/usr/bin/cargo") throw new Error("unexpected cron binary paths: " + cronWhich);
+
     const dir = fs.mkdtempSync("/data/tmp/rust-boot-");
     try {
       const src = path.join(dir, "main.rs");
@@ -308,13 +346,18 @@ teardown_file() {
       execFileSync("rustc", [src, "-o", bin], { env: childEnv });
       const out = execFileSync(bin, [], { env: childEnv, encoding: "utf8" }).trim();
       const cargoVer = execFileSync("cargo", ["--version"], { env: childEnv, encoding: "utf8" }).trim().split(" ")[1];
-      console.log(out + "\n" + cargoVer);
+      // Also compile, link, and execute a crate under the stripped cron PATH=/usr/bin:/bin
+      const cronApp = path.join(dir, "cron-app");
+      execFileSync("cargo", ["new", "--offline", "--vcs", "none", "--quiet", cronApp], { env: cronEnv });
+      execFileSync("cargo", ["build", "--offline", "--quiet", "--manifest-path", path.join(cronApp, "Cargo.toml")], { env: cronEnv });
+      const cronOut = execFileSync(path.join(cronApp, "target", "debug", "cron-app"), [], { env: cronEnv, encoding: "utf8" }).trim();
+      console.log(out + "\n" + cargoVer + "\n" + cronOut);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   '
   [ "$status" -eq 0 ] || { echo "booted compile/link smoke failed: $output"; false; }
-  [ "$output" = $'hello-boot\n'"${RUST_VERSION}" ]
+  [ "$output" = $'hello-boot\n'"${RUST_VERSION}"$'\nHello, world!' ]
 }
 
 @test "X11 tools: all 37 binaries resolve and Xvfb serves a display the utilities can query, offline" {
@@ -489,10 +532,10 @@ teardown_file() {
   [ "$output" = "/app/node_modules/.bin/openclaw" ]
   run offline 'readlink /usr/local/bin/alphaclaw'
   [ "$output" = "/app/node_modules/.bin/alphaclaw" ]
-  run offline 'test -x /usr/bin/openclaw && test -x /usr/bin/alphaclaw && test -x /usr/bin/claude'
+  run offline 'test -x /usr/bin/openclaw && test -x /usr/bin/alphaclaw && test -x /usr/bin/claude && test -x /usr/bin/rustc && test -x /usr/bin/cargo'
   [ "$status" -eq 0 ]
   run offline 'echo "$PATH"'
-  [[ "$output" == /app/node_modules/.bin:* ]]
+  [ "$output" = "/app/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/local/cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin" ]
 }
 
 # --- the checksum gate really fails the build --------------------------------------

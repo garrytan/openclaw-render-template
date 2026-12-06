@@ -420,18 +420,21 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   rust_ver=$(env_value RUST_VERSION)
   [ -n "$rust_ver" ]
   grep -qE "^FROM rust:${rust_ver}-slim-bookworm@sha256:[0-9a-f]{64} AS rust-toolchain$" "$DF"
+  stage_text rust-toolchain | grep -qxF 'RUN chmod -R go-w /usr/local/rustup /usr/local/cargo'
   final=$(final_text)
   grep -qxF 'COPY --from=rust-toolchain /usr/local/rustup /usr/local/rustup' <<<"$final"
   grep -qxF 'COPY --from=rust-toolchain /usr/local/cargo /usr/local/cargo' <<<"$final"
   grep -qxF 'ENV RUSTUP_HOME=/usr/local/rustup' <<<"$final"
   grep -qxF 'ENV CARGO_HOME=/usr/local/cargo' <<<"$final"
-  grep -qxF 'ENV PATH="/usr/local/cargo/bin:$PATH"' <<<"$final"
+  grep -qxF 'ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/local/cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin"' <<<"$final"
   grep -qF '> /etc/profile.d/rust.sh;' <<<"$final"
+  grep -qF '> /usr/bin/rustc' <<<"$final"
+  grep -qF '> /usr/bin/cargo' <<<"$final"
   # Rust stays container-scoped, never under the /data disk mount
   run grep -E '(RUSTUP_HOME|CARGO_HOME)=/data' <<<"$DF_CODE"
   [ "$status" -ne 0 ]
   # /app/node_modules/.bin PATH prepend must come after /usr/local/cargo/bin so app bins still win
-  cargo_path=$(line_of '^ENV PATH="/usr/local/cargo/bin:\$PATH"$')
+  cargo_path=$(line_of '^ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/local/cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin"$')
   app_path=$(line_of '^ENV PATH="/app/node_modules/\.bin:\$PATH"$')
   [ -n "$cargo_path" ] && [ -n "$app_path" ]
   [ "$cargo_path" -lt "$app_path" ]

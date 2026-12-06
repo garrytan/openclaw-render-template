@@ -34,6 +34,8 @@ FAILURE_SERVER="${FAILURE_SERVER:-/failure-server.js}"
 # node resolves via the exported PATH in the container; the host-run test
 # harness passes an absolute path since its node lives outside that PATH.
 NODE_BIN="${NODE_BIN:-node}"
+# Env-overridable so host-run contract tests never mutate the host's /etc/environment.
+ETC_ENVIRONMENT="${ETC_ENVIRONMENT:-/etc/environment}"
 RAPID_WINDOW_SECS="${RAPID_WINDOW_SECS:-60}"
 MAX_RAPID_FAILS="${MAX_RAPID_FAILS:-5}"
 BACKOFF_STEP_SECS="${BACKOFF_STEP_SECS:-5}"
@@ -77,23 +79,30 @@ validate_num MAX_LOG_BYTES 52428800
 # excludes /usr/bin, /app/node_modules/.bin, and /usr/local/cargo/bin, which
 # breaks alphaclaw's spawning of openclaw, curl, rustc, cargo, etc. Force a
 # sensible PATH explicitly, matching the Dockerfile's precedence order.
-export PATH="/app/node_modules/.bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH="/app/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/local/cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-# Keep the baked Rust toolchain homes and baked-tool gateway passthrough keys
-# intact even if Render's runtime or an operator dashboard override changes them.
+# Default the baked Rust toolchain homes when unset/empty (respecting any
+# explicit operator value), and keep RUSTUP_HOME/CARGO_HOME in the gateway
+# passthrough list. When ALPHACLAW_GATEWAY_ENV_PASSTHROUGH is unset, restore
+# the image default (GH_CONFIG_DIR,RUSTUP_HOME,CARGO_HOME); when an operator
+# sets it explicitly, preserve their list and merge only RUSTUP_HOME and
+# CARGO_HOME so a deliberate choice to omit GH_CONFIG_DIR is respected.
 export RUSTUP_HOME="${RUSTUP_HOME:-/usr/local/rustup}"
 export CARGO_HOME="${CARGO_HOME:-/usr/local/cargo}"
-_pass_norm="${ALPHACLAW_GATEWAY_ENV_PASSTHROUGH:-}"
-_pass_norm="${_pass_norm//[[:space:]]/,}"
-for _key in GH_CONFIG_DIR RUSTUP_HOME CARGO_HOME; do
-  case ",${_pass_norm}," in
-    *",${_key},"*) ;;
-    *)
-      ALPHACLAW_GATEWAY_ENV_PASSTHROUGH="${ALPHACLAW_GATEWAY_ENV_PASSTHROUGH:+${ALPHACLAW_GATEWAY_ENV_PASSTHROUGH},}${_key}"
-      _pass_norm="${_pass_norm},${_key}"
-      ;;
-  esac
-done
+if [ -z "${ALPHACLAW_GATEWAY_ENV_PASSTHROUGH+x}" ]; then
+  ALPHACLAW_GATEWAY_ENV_PASSTHROUGH="GH_CONFIG_DIR,RUSTUP_HOME,CARGO_HOME"
+else
+  _pass_norm="${ALPHACLAW_GATEWAY_ENV_PASSTHROUGH//[[:space:]]/,}"
+  for _key in RUSTUP_HOME CARGO_HOME; do
+    case ",${_pass_norm}," in
+      *",${_key},"*) ;;
+      *)
+        ALPHACLAW_GATEWAY_ENV_PASSTHROUGH="${ALPHACLAW_GATEWAY_ENV_PASSTHROUGH:+${ALPHACLAW_GATEWAY_ENV_PASSTHROUGH},}${_key}"
+        _pass_norm="${_pass_norm},${_key}"
+        ;;
+    esac
+  done
+fi
 export ALPHACLAW_GATEWAY_ENV_PASSTHROUGH
 
 # Route temp onto the persistent /data disk instead of ephemeral /tmp. The disk
@@ -104,12 +113,13 @@ export ALPHACLAW_GATEWAY_ENV_PASSTHROUGH
 export TMPDIR=/data/tmp TEMP=/data/tmp TMP=/data/tmp
 mkdir -p "$TMPDIR" 2>/dev/null || true
 chmod 1777 "$TMPDIR" 2>/dev/null || true
-# cron starts its jobs with a minimal environment, so a job an operator or the
-# agent schedules would write to the container's own /tmp or miss the baked
-# Rust homes. Debian's cron reads /etc/environment through pam_env: put the
-# temp trio and Rust homes there for every job.
-if { grep -vE '^(TMPDIR|TEMP|TMP|RUSTUP_HOME|CARGO_HOME)=' /etc/environment 2>/dev/null; printf 'TMPDIR=%s\nTEMP=%s\nTMP=%s\nRUSTUP_HOME=%s\nCARGO_HOME=%s\n' "$TMPDIR" "$TEMP" "$TMP" "$RUSTUP_HOME" "$CARGO_HOME"; } > /etc/environment.new 2>/dev/null; then
-  mv -f /etc/environment.new /etc/environment 2>/dev/null || true
+# cron starts its jobs with a minimal environment (PATH=/usr/bin:/bin), so a
+# job an operator or the agent schedules would write to the container's own
+# /tmp or miss the baked Rust homes. Debian's cron reads /etc/environment
+# through pam_env: put the temp trio and Rust homes there for every job
+# (/usr/bin/{rustc,cargo} shims put the executables on cron's default PATH).
+if { grep -vE '^(TMPDIR|TEMP|TMP|RUSTUP_HOME|CARGO_HOME)=' "$ETC_ENVIRONMENT" 2>/dev/null; printf 'TMPDIR=%s\nTEMP=%s\nTMP=%s\nRUSTUP_HOME=%s\nCARGO_HOME=%s\n' "$TMPDIR" "$TEMP" "$TMP" "$RUSTUP_HOME" "$CARGO_HOME"; } > "${ETC_ENVIRONMENT}.new" 2>/dev/null; then
+  mv -f "${ETC_ENVIRONMENT}.new" "$ETC_ENVIRONMENT" 2>/dev/null || true
 fi
 
 {

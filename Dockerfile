@@ -16,6 +16,7 @@
 #         ▼                 │                                          │
 #  ┌─ stage rust-toolchain (rust:<pinned digest>) ──┐                  │
 #  │ minimal profile: /usr/local/{rustup,cargo}     │                  │
+#  │ (chmod -R go-w so toolchain isn't 0777)        │                  │
 #  └──────┬─────────────────────────────────────────┘                  │
 #         │ FROM rust-toolchain                                        │
 #         ▼                                                            │
@@ -47,7 +48,8 @@
 #  │    ENV RUSTUP_HOME/CARGO_HOME/PATH + /etc/profile.d/rust.sh       │  │
 #  │    (ABOVE package.json so alphaclaw bumps never re-copy Rust)     │  │
 #  │ 4 COPY package.json; npm install            UNCHANGED             │  │
-#  │ 5 shims (/usr/bin, /usr/local/bin symlinks) UNCHANGED             │  │
+#  │ 5 shims (/usr/bin/{openclaw,alphaclaw,claude,rustc,cargo},        │  │
+#  │    /usr/local/bin/{openclaw,alphaclaw} symlinks)                  │  │
 #  │ 6 NEW COPY --from=tools bins + /etc/baked-tools.env  ◄────────────┼──┘
 #  │       COPY --from=monolith-build monolith            ◄────────────┘
 #  │   RUN . /etc/baked-tools.env; every tool --version == pin +       │
@@ -116,6 +118,10 @@ RUN set -eu; \
 # (rustc, cargo, rust-std, rustup; no rust-docs). Shared by monolith-build and
 # the runtime image so monolith's crates.io cache never enters the final image.
 FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS rust-toolchain
+# Upstream rust images chmod -R a+w /usr/local/{rustup,cargo}; strip group/world
+# write bits before copying into the final image so nothing can drop a rogue binary
+# into /usr/local/cargo/bin while keeping every file readable/executable.
+RUN chmod -R go-w /usr/local/rustup /usr/local/cargo
 
 # --- stage monolith-build: the upstream aarch64 prebuilt links libssl1.1 (absent from
 # bookworm), so monolith is compiled from the pinned git commit on every arch. Default
@@ -220,13 +226,23 @@ COPY --from=rust-toolchain /usr/local/rustup /usr/local/rustup
 COPY --from=rust-toolchain /usr/local/cargo /usr/local/cargo
 ENV RUSTUP_HOME=/usr/local/rustup
 ENV CARGO_HOME=/usr/local/cargo
-ENV PATH="/usr/local/cargo/bin:$PATH"
+# Place /usr/local/cargo/bin after /usr/local/sbin:/usr/local/bin (so cargo
+# binaries never shadow baked /usr/local/bin tools) and before /usr/bin (so
+# direct lookups hit /usr/local/cargo/bin ahead of the /usr/bin cron shims).
+ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/local/cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 RUN set -eu; \
     printf '%s\n' \
       'export RUSTUP_HOME="${RUSTUP_HOME:-/usr/local/rustup}"' \
       'export CARGO_HOME="${CARGO_HOME:-/usr/local/cargo}"' \
       'case ":$PATH:" in' \
       '  *":/usr/local/cargo/bin:"*) ;;' \
+      '  *":/usr/local/bin:"*)' \
+      '    case "$PATH" in' \
+      '      /usr/local/bin:*) export PATH="/usr/local/bin:/usr/local/cargo/bin:${PATH#/usr/local/bin:}" ;;' \
+      '      *:/usr/local/bin:*) export PATH="${PATH%%:/usr/local/bin:*}:/usr/local/bin:/usr/local/cargo/bin:${PATH#*:/usr/local/bin:}" ;;' \
+      '      *) export PATH="$PATH:/usr/local/cargo/bin" ;;' \
+      '    esac' \
+      '    ;;' \
       '  *) export PATH="$PATH:/usr/local/cargo/bin" ;;' \
       'esac' \
       > /etc/profile.d/rust.sh; \
@@ -240,11 +256,15 @@ RUN npm install --omit=dev --prefer-online && npm cache clean --force
 RUN printf '#!/bin/sh\nexec /app/node_modules/.bin/openclaw "$@"\n' > /usr/bin/openclaw \
  && printf '#!/bin/sh\nexec /app/node_modules/.bin/alphaclaw "$@"\n' > /usr/bin/alphaclaw \
  && printf '#!/bin/sh\nexec /usr/local/bin/claude "$@"\n' > /usr/bin/claude \
- && chmod +x /usr/bin/openclaw /usr/bin/alphaclaw /usr/bin/claude \
+ && printf '#!/bin/sh\nexec /usr/local/cargo/bin/rustc "$@"\n' > /usr/bin/rustc \
+ && printf '#!/bin/sh\nexec /usr/local/cargo/bin/cargo "$@"\n' > /usr/bin/cargo \
+ && chmod +x /usr/bin/openclaw /usr/bin/alphaclaw /usr/bin/claude /usr/bin/rustc /usr/bin/cargo \
  && ln -sf /app/node_modules/.bin/openclaw /usr/local/bin/openclaw \
  && ln -sf /app/node_modules/.bin/alphaclaw /usr/local/bin/alphaclaw \
  && /usr/bin/openclaw --version \
- && /usr/bin/claude --version
+ && /usr/bin/claude --version \
+ && /usr/bin/rustc --version \
+ && /usr/bin/cargo --version
 
 # Baked static tools land BELOW the npm layers (a tool bump never re-resolves app
 # deps) and ABOVE the script COPYs (a start.sh hotfix never re-downloads tools).
