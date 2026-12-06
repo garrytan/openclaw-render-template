@@ -53,6 +53,7 @@ run_supervisor() {
     FAILURE_SERVER="$T/stub-failure-server.js" \
     NODE_BIN="$(command -v node)" \
     LOGFILE="$T/start.log" \
+    ETC_ENVIRONMENT="$T/etc-environment" \
     ORPHAN_SWEEP_PATTERN="$TAG" \
     BACKOFF_STEP_SECS=0 SPIN_BRAKE_SECS=0 \
     "$@" \
@@ -369,4 +370,65 @@ STUB
   [ "$EC" -eq 0 ]
   [ $(( $(date +%s) - START )) -lt 8 ]
   grep -q "stub: final line" "$T/start.log"
+}
+
+@test "start.sh exports unified PATH, preserves operator passthrough choices, and writes ETC_ENVIRONMENT safely" {
+  cat >"$T/stub-alphaclaw-env" <<'STUB'
+#!/bin/bash
+printf 'PATH=%s\nRUSTUP_HOME=%s\nCARGO_HOME=%s\nPASS=%s\n' \
+  "$PATH" "$RUSTUP_HOME" "$CARGO_HOME" "$ALPHACLAW_GATEWAY_ENV_PASSTHROUGH" >"$CAPTURED_ENV"
+echo "env-stub: captured"
+sleep 30 &
+trap 'kill "$!" 2>/dev/null; exit 143' TERM INT
+wait "$!"
+STUB
+  chmod +x "$T/stub-alphaclaw-env"
+
+  # 1. Operator override omits GH_CONFIG_DIR: start.sh merges only RUSTUP_HOME/CARGO_HOME
+  # and updates ETC_ENVIRONMENT in place without dropping unrelated keys.
+  printf 'KEEP_ME=1\nRUSTUP_HOME=/stale/rustup\n' >"$T/etc-environment"
+  run_supervisor \
+    ALPHACLAW_BIN="$T/stub-alphaclaw-env" \
+    CAPTURED_ENV="$T/captured-env" \
+    ALPHACLAW_GATEWAY_ENV_PASSTHROUGH="CUSTOM_KEY RUSTUP_HOME" \
+    RUSTUP_HOME="" \
+    CARGO_HOME=""
+  wait_for_log "env-stub: captured" 20
+  kill -TERM "$SUP_PID"
+  wait "$SUP_PID" || true
+  SUP_PID=""
+  grep -qxF 'PATH=/app/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/local/cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin' "$T/captured-env"
+  grep -qxF 'RUSTUP_HOME=/usr/local/rustup' "$T/captured-env"
+  grep -qxF 'CARGO_HOME=/usr/local/cargo' "$T/captured-env"
+  grep -qxF 'PASS=CUSTOM_KEY RUSTUP_HOME,CARGO_HOME' "$T/captured-env"
+  grep -qxF 'KEEP_ME=1' "$T/etc-environment"
+  grep -qxF 'RUSTUP_HOME=/usr/local/rustup' "$T/etc-environment"
+  grep -qxF 'CARGO_HOME=/usr/local/cargo' "$T/etc-environment"
+  grep -qxF 'TMPDIR=/data/tmp' "$T/etc-environment"
+  run grep -qF '/stale/rustup' "$T/etc-environment"
+  [ "$status" -ne 0 ]
+
+  # 2. Unset ALPHACLAW_GATEWAY_ENV_PASSTHROUGH restores the image default (all three keys).
+  rm -f "$T/start.log" "$T/captured-env"
+  unset ALPHACLAW_GATEWAY_ENV_PASSTHROUGH
+  run_supervisor \
+    ALPHACLAW_BIN="$T/stub-alphaclaw-env" \
+    CAPTURED_ENV="$T/captured-env"
+  wait_for_log "env-stub: captured" 20
+  kill -TERM "$SUP_PID"
+  wait "$SUP_PID" || true
+  SUP_PID=""
+  grep -qxF 'PASS=GH_CONFIG_DIR,RUSTUP_HOME,CARGO_HOME' "$T/captured-env"
+
+  # 3. Explicitly empty ALPHACLAW_GATEWAY_ENV_PASSTHROUGH drops GH_CONFIG_DIR while keeping Rust homes.
+  rm -f "$T/start.log" "$T/captured-env"
+  run_supervisor \
+    ALPHACLAW_BIN="$T/stub-alphaclaw-env" \
+    CAPTURED_ENV="$T/captured-env" \
+    ALPHACLAW_GATEWAY_ENV_PASSTHROUGH=""
+  wait_for_log "env-stub: captured" 20
+  kill -TERM "$SUP_PID"
+  wait "$SUP_PID" || true
+  SUP_PID=""
+  grep -qxF 'PASS=RUSTUP_HOME,CARGO_HOME' "$T/captured-env"
 }

@@ -84,12 +84,13 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
 
 # --- Dockerfile stages ----------------------------------------------------------
 
-@test "Dockerfile: stages pins, tools, monolith-build + a node:24-bookworm-slim final stage" {
+@test "Dockerfile: stages pins, tools, rust-toolchain, monolith-build + a node:24-bookworm-slim final stage" {
   grep -qxF 'FROM node:24-bookworm-slim AS pins' "$DF"
   grep -qxF 'FROM node:24-bookworm-slim AS tools' "$DF"
-  grep -qE '^FROM rust:[0-9]+\.[0-9]+\.[0-9]+-slim-bookworm@sha256:[0-9a-f]{64} AS monolith-build$' "$DF"
+  grep -qE '^FROM rust:[0-9]+\.[0-9]+\.[0-9]+-slim-bookworm@sha256:[0-9a-f]{64} AS rust-toolchain$' "$DF"
+  grep -qxF 'FROM rust-toolchain AS monolith-build' "$DF"
   grep -qxF 'FROM node:24-bookworm-slim' "$DF"
-  [ "$(grep -c '^FROM ' "$DF")" -eq 4 ]
+  [ "$(grep -c '^FROM ' "$DF")" -eq 5 ]
   # Node 24 is the runtime (openclaw 2026.10.6 gates on >=24.22.1 <25 || >=26.12.1;
   # node:24-bookworm-slim resolves to 24.22.1+): no other base sneaks in. The
   # Debian release is pinned in the tag: the floating node:24-slim moving to a
@@ -143,7 +144,7 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
       [[ "$line" == "RUN set -eu; "* ]] || { echo "RUN relies on set -e but does not open with it: ${line:0:80}"; false; }
     fi
   done < <(grep '^RUN ' <<<"$joined")
-  [ "$n" -eq 5 ]
+  [ "$n" -eq 6 ]
 }
 
 @test "Dockerfile: the final smoke compares every baked tool against the shipped manifest" {
@@ -156,6 +157,9 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   grep -qF 'test "$(monolith --version)" = "monolith ${MONOLITH_VERSION}"' <<<"$final"
   grep -qF 'test "$(ngrok version)" = "ngrok version ${NGROK_VERSION}"' <<<"$final"
   grep -qF "test \"\$(gh --version | head -n1 | cut -d' ' -f3)\" = \"\${GH_VERSION}\"" <<<"$final"
+  grep -qF "test \"\$(rustc --version | cut -d' ' -f2)\" = \"\${RUST_VERSION}\"" <<<"$final"
+  grep -qF "test \"\$(cargo --version | cut -d' ' -f2)\" = \"\${RUST_VERSION}\"" <<<"$final"
+  grep -qF 'rustc "$scratch/main.rs" -o "$scratch/hello"' <<<"$final"
 }
 
 @test "Dockerfile: the header diagram names every package the apt/PGDG RUN installs" {
@@ -186,6 +190,10 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   apt1=$(line_of '^RUN apt-get update && apt-get install -y git curl')
   pgdg=$(line_of 'postgresql-client-\$\{PG_MAJOR\}')
   claude=$(line_of 'npm install -g @anthropic-ai/claude-code')
+  cb=$(line_of 'npm install -g @circleback/cli')
+  crustup=$(line_of '^COPY --from=rust-toolchain /usr/local/rustup /usr/local/rustup$')
+  ccargo=$(line_of '^COPY --from=rust-toolchain /usr/local/cargo /usr/local/cargo$')
+  apppkg=$(line_of '^COPY package\.json \./$')
   shim=$(line_of '/usr/bin/claude --version')
   ctools=$(line_of '^COPY --from=tools /out/usr/local/bin/ /usr/local/bin/$')
   cenv=$(line_of '^COPY --from=tools /out/etc/baked-tools.env /etc/baked-tools.env$')
@@ -193,11 +201,16 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   start=$(line_of '^COPY start.sh /start.sh$')
   tmpdir=$(line_of '^ENV TMPDIR=/data/tmp$')
   mkd=$(line_of '^RUN mkdir -p /data/tmp')
-  for v in apt1 pgdg claude shim ctools cenv cmono start tmpdir mkd; do
+  for v in apt1 pgdg claude cb crustup ccargo apppkg shim ctools cenv cmono start tmpdir mkd; do
     [ -n "${!v}" ] || { echo "missing anchor: $v"; false; }
   done
   [ "$apt1" -lt "$pgdg" ]
   [ "$pgdg" -lt "$claude" ]
+  [ "$claude" -lt "$cb" ]
+  [ "$cb" -lt "$crustup" ]
+  [ "$crustup" -lt "$ccargo" ]
+  [ "$ccargo" -lt "$apppkg" ]
+  [ "$apppkg" -lt "$shim" ]
   [ "$shim" -lt "$ctools" ]
   [ "$shim" -lt "$cmono" ]
   [ "$ctools" -lt "$start" ]
@@ -395,11 +408,36 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
 
 @test "Dockerfile: gh keeps its login under /data, never in the git-synced /data/.openclaw" {
   grep -qxF 'ENV GH_CONFIG_DIR=/data/.config/gh' "$DF"
-  # AlphaClaw withholds non-allowlisted keys from the gateway, whose XDG_CONFIG_HOME is /data/.openclaw
-  grep -qxF 'ENV ALPHACLAW_GATEWAY_ENV_PASSTHROUGH=GH_CONFIG_DIR' "$DF"
+  # AlphaClaw withholds non-allowlisted keys from the gateway, whose HOME is /data
+  # and XDG_CONFIG_HOME is /data/.openclaw; pass GH_CONFIG_DIR + Rust homes through.
+  grep -qxF 'ENV ALPHACLAW_GATEWAY_ENV_PASSTHROUGH=GH_CONFIG_DIR,RUSTUP_HOME,CARGO_HOME' "$DF"
   # AlphaClaw makes /data/.openclaw a git repo and pushes it; gh's hosts.yml holds a token
   run grep -E 'GH_CONFIG_DIR=/data/\.openclaw' "$DF"
   [ "$status" -ne 0 ]
+}
+
+@test "Dockerfile: minimal Rust toolchain is digest-pinned, container-scoped, on PATH, and matches baked-tools.env" {
+  rust_ver=$(env_value RUST_VERSION)
+  [ -n "$rust_ver" ]
+  grep -qE "^FROM rust:${rust_ver}-slim-bookworm@sha256:[0-9a-f]{64} AS rust-toolchain$" "$DF"
+  stage_text rust-toolchain | grep -qxF 'RUN chmod -R go-w /usr/local/rustup /usr/local/cargo'
+  final=$(final_text)
+  grep -qxF 'COPY --from=rust-toolchain /usr/local/rustup /usr/local/rustup' <<<"$final"
+  grep -qxF 'COPY --from=rust-toolchain /usr/local/cargo /usr/local/cargo' <<<"$final"
+  grep -qxF 'ENV RUSTUP_HOME=/usr/local/rustup' <<<"$final"
+  grep -qxF 'ENV CARGO_HOME=/usr/local/cargo' <<<"$final"
+  grep -qxF 'ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/local/cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin"' <<<"$final"
+  grep -qF '> /etc/profile.d/rust.sh;' <<<"$final"
+  grep -qF '> /usr/bin/rustc' <<<"$final"
+  grep -qF '> /usr/bin/cargo' <<<"$final"
+  # Rust stays container-scoped, never under the /data disk mount
+  run grep -E '(RUSTUP_HOME|CARGO_HOME)=/data' <<<"$DF_CODE"
+  [ "$status" -ne 0 ]
+  # /app/node_modules/.bin PATH prepend must come after /usr/local/cargo/bin so app bins still win
+  cargo_path=$(line_of '^ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/local/cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin"$')
+  app_path=$(line_of '^ENV PATH="/app/node_modules/\.bin:\$PATH"$')
+  [ -n "$cargo_path" ] && [ -n "$app_path" ]
+  [ "$cargo_path" -lt "$app_path" ]
 }
 
 @test "Dockerfile: the headed browser's X11 tools are baked and every binary is checked at build" {

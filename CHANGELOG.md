@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.66] - 2026-12-06
+
+### Added
+- The image now ships the minimal stable Rust toolchain (`rustc` and `cargo` 1.100.1, minimal profile with `rust-std` and without `rust-docs`), sourced from the digest-pinned multi-arch `rust:1.100.1-slim-bookworm` image (with group/world write bits stripped via `chmod -R go-w`) and pinned via `RUST_VERSION=1.100.1` in `baked-tools.env`. Toolchains live in container-scoped `RUSTUP_HOME=/usr/local/rustup` and `CARGO_HOME=/usr/local/cargo` (never under `/data`), with `/usr/local/cargo/bin` on default `PATH` (after `/app/node_modules/.bin` and `/usr/local/bin`, before `/usr/bin`) in image `ENV`, the `start.sh` boot supervisor, and login shells (`/etc/profile.d/rust.sh`), plus `/usr/bin/{rustc,cargo}` shims and `/etc/environment` entries for cron jobs. `ALPHACLAW_GATEWAY_ENV_PASSTHROUGH` defaults to `GH_CONFIG_DIR,RUSTUP_HOME,CARGO_HOME` so the OpenClaw gateway process receives the Rust homes; if an operator overrides `ALPHACLAW_GATEWAY_ENV_PASSTHROUGH`, `start.sh` preserves their list and merges only `RUSTUP_HOME` and `CARGO_HOME`. OpenClaw's host-exec sanitizer preserves `RUSTUP_HOME=/usr/local/rustup` so agent commands find the baked toolchain and strips `CARGO_HOME`, so agent `cargo` commands default their runtime cache to `/data/.cargo` (outside `/data/.openclaw/workspace`), while manual shell and cron runs keep `CARGO_HOME=/usr/local/cargo` ephemeral on the container filesystem. The build smoke checks `rustc --version`, `cargo --version`, and compiles, links, and executes a Rust binary.
+- `monolith` 2.10.1 now builds from the same pinned `rust-toolchain` stage (keeping its Cargo registry and build cache isolated from the runtime `/usr/local/cargo`). AlphaClaw stays pinned at v0.10.371 (35c9087d) on `node:24-bookworm-slim`.
+- Cost: +649.9 MB (+619.8 MiB) unpacked rootfs on amd64 (`2,594.8 MB -> 3,244.7 MB` layer sum: 628.6 MB `/usr/local/rustup`, 21.4 MB `/usr/local/cargo`, 4 KB `/etc/profile.d/rust.sh`) and +224.1 MB (+213.7 MiB) compressed registry pull size (`938.6 MB -> 1,162.7 MB`; local containerd store `docker images`: `3.53 GB -> 4.41 GB`). Because the Rust layers sit below the apt/global-npm layers and above `COPY package.json ./`, future AlphaClaw pin bumps reuse them from cache.
+
 ## [2.0.0.65] - 2026-12-06
 
 ### Changed

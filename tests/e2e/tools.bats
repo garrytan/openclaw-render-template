@@ -59,7 +59,7 @@ setup_file() {
   # shellcheck disable=SC1091
   . "$REPO/baked-tools.env"
   set +a
-  for k in CADDY_VERSION TAILSCALE_VERSION BUN_VERSION MONOLITH_VERSION NGROK_VERSION GH_VERSION PG_MAJOR; do
+  for k in CADDY_VERSION TAILSCALE_VERSION BUN_VERSION MONOLITH_VERSION NGROK_VERSION GH_VERSION RUST_VERSION PG_MAJOR; do
     [ -n "${!k}" ] || { echo "baked-tools.env is missing $k" >&2; return 1; }
   done
   ARCH="$(docker run --rm "$IMAGE" dpkg --print-architecture)"
@@ -156,7 +156,7 @@ teardown_file() {
   run offline 'echo "$GH_CONFIG_DIR"'
   [ "$output" = "/data/.config/gh" ]
   run offline 'echo "$ALPHACLAW_GATEWAY_ENV_PASSTHROUGH"'
-  [ "$output" = "GH_CONFIG_DIR" ]
+  [ "$output" = "GH_CONFIG_DIR,RUSTUP_HOME,CARGO_HOME" ]
   # no login is baked into the image
   run offline 'gh auth status >/dev/null 2>&1; echo "exit=$?"'
   [ "$output" = "exit=1" ]
@@ -180,6 +180,198 @@ teardown_file() {
   [ "$output" = "ngrok version ${NGROK_VERSION}" ]
   run offline 'command -v ngrok'
   [ "$output" = "/usr/local/bin/ngrok" ]
+}
+
+@test "rust: pinned minimal toolchain on PATH (non-login, login, and gateway env), compiles and links offline" {
+  run offline 'command -v rustc && command -v cargo && printf "%s|%s\n" "$RUSTUP_HOME" "$CARGO_HOME"'
+  [ "$status" -eq 0 ]
+  [ "$output" = $'/usr/local/cargo/bin/rustc\n/usr/local/cargo/bin/cargo\n/usr/local/rustup|/usr/local/cargo' ]
+  run offline "rustc --version | cut -d' ' -f2"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$RUST_VERSION" ]
+  run offline "cargo --version | cut -d' ' -f2"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$RUST_VERSION" ]
+  # Minimal profile: rustc, cargo, rust-std present; rust-docs absent; no monolith build cache
+  run offline 'rustup component list --installed'
+  [ "$status" -eq 0 ]
+  grep -q '^rustc-' <<<"$output"
+  grep -q '^cargo-' <<<"$output"
+  grep -q '^rust-std-' <<<"$output"
+  run grep -q '^rust-docs-' <<<"$output"
+  [ "$status" -ne 0 ]
+  run offline 'test ! -e /usr/local/cargo/registry && test ! -e /usr/local/cargo/git'
+  [ "$status" -eq 0 ]
+  # Toolchain trees are not group- or world-writable (upstream rust image chmods a+w)
+  run offline 'find /usr/local/rustup /usr/local/cargo ! -type l -perm /0022'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "unexpected group/world-writable Rust paths: $output"; false; }
+  # Shared libraries resolve for rustup and the active toolchain binaries
+  run offline 'sysroot=$(rustc --print sysroot); for b in /usr/local/cargo/bin/rustup "$sysroot/bin/rustc" "$sysroot/bin/cargo"; do ldd "$b" 2>&1 | sed "s|^|$b: |"; done'
+  [ "$status" -eq 0 ]
+  run grep 'not found' <<<"$output"
+  [ "$status" -ne 0 ] || { echo "unresolved Rust library: $output"; false; }
+  # Login shells (Render Shell tab) keep Rust on PATH after /etc/profile runs
+  run offline 'bash -l -c "command -v rustc && rustc --version | cut -d\" \" -f2 && cargo --version | cut -d\" \" -f2"'
+  [ "$status" -eq 0 ]
+  [ "$output" = $'/usr/local/cargo/bin/rustc\n'"${RUST_VERSION}"$'\n'"${RUST_VERSION}" ]
+  run offline 'sh -l -c "command -v rustc && rustc --version | cut -d\" \" -f2"'
+  [ "$status" -eq 0 ]
+  [ "$output" = $'/usr/local/cargo/bin/rustc\n'"${RUST_VERSION}" ]
+  # AlphaClaw gateway child env filter preserves GH_CONFIG_DIR, RUSTUP_HOME, CARGO_HOME
+  run offline 'node -e "
+    const { filterGatewayChildEnv } = require(\"/app/node_modules/alphaclaw/lib/server/gateway-env-policy\");
+    const { execFileSync } = require(\"node:child_process\");
+    const env = filterGatewayChildEnv({ ...process.env, HOME: \"/data\" }, { logger: {} });
+    if (env.GH_CONFIG_DIR !== \"/data/.config/gh\") throw new Error(\"missing GH_CONFIG_DIR\");
+    if (env.RUSTUP_HOME !== \"/usr/local/rustup\") throw new Error(\"missing RUSTUP_HOME\");
+    if (env.CARGO_HOME !== \"/usr/local/cargo\") throw new Error(\"missing CARGO_HOME\");
+    const r = execFileSync(\"rustc\", [\"--version\"], { env, encoding: \"utf8\" }).trim().split(\" \")[1];
+    const c = execFileSync(\"cargo\", [\"--version\"], { env, encoding: \"utf8\" }).trim().split(\" \")[1];
+    console.log(r + \"|\" + c);
+  "'
+  [ "$status" -eq 0 ] || { echo "gateway env check failed: $output"; false; }
+  [ "$output" = "${RUST_VERSION}|${RUST_VERSION}" ]
+  # Compile, link, and execute both raw rustc and a cargo crate offline (--network none)
+  run offline 'set -eu
+    d=$(mktemp -d)
+    trap "rm -rf \"$d\"" EXIT
+    printf "fn main() { println!(\"hello-rustc\"); }\n" > "$d/main.rs"
+    rustc "$d/main.rs" -o "$d/hello"
+    "$d/hello"
+    cargo new --offline --vcs none --quiet "$d/app"
+    cargo build --offline --quiet --manifest-path "$d/app/Cargo.toml"
+    "$d/app/target/debug/app"
+  '
+  [ "$status" -eq 0 ] || { echo "offline compile/link smoke failed: $output"; false; }
+  [ "$output" = $'hello-rustc\nHello, world!' ]
+  # Verify the booted service environment (/start.sh -> alphaclaw -> gateway)
+  # carries /usr/local/cargo/bin on PATH (after /app/node_modules/.bin) and
+  # RUSTUP_HOME/CARGO_HOME, and compiles, links, and executes under THAT exact
+  # booted env (not merely docker exec's image ENV) on the ext4 /data volume
+  # ($C_BOOT uses --tmpfs /data which Docker mounts noexec; Render's /data disk is ext4 exec)
+  run docker exec "$C_REUSE" node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const { execFileSync } = require("node:child_process");
+    const { filterGatewayChildEnv } = require("/app/node_modules/alphaclaw/lib/server/gateway-env-policy");
+
+    const checkPathOrder = (label, p) => {
+      const parts = String(p || "").split(":");
+      const appIdx = parts.indexOf("/app/node_modules/.bin");
+      const localBinIdx = parts.indexOf("/usr/local/bin");
+      const cargoIdx = parts.indexOf("/usr/local/cargo/bin");
+      const usrBinIdx = parts.indexOf("/usr/bin");
+      if (appIdx < 0 || localBinIdx < 0 || cargoIdx < 0 || usrBinIdx < 0 || !(appIdx < localBinIdx && localBinIdx < cargoIdx && cargoIdx < usrBinIdx)) {
+        throw new Error(label + " unexpected PATH precedence: " + p);
+      }
+    };
+
+    const logLines = fs.readFileSync("/data/start.log", "utf8").split("\n").filter((l) => l.startsWith("PATH="));
+    if (!logLines.length) throw new Error("no PATH= line in /data/start.log");
+    checkPathOrder("/data/start.log PATH", logLines[logLines.length - 1].slice("PATH=".length));
+
+    // Locate the real booted alphaclaw process via /proc cmdline tokens,
+    // explicitly excluding this probe and its parent so argv strings never self-match.
+    const selfPids = new Set([String(process.pid), String(process.ppid)]);
+    const pids = [];
+    for (const name of fs.readdirSync("/proc")) {
+      if (!/^\d+$/.test(name) || selfPids.has(name)) continue;
+      let argv;
+      try {
+        argv = fs.readFileSync("/proc/" + name + "/cmdline", "utf8").split("\0").filter(Boolean);
+      } catch {
+        continue;
+      }
+      if (argv.some((arg, i) => (arg === "alphaclaw" || arg.endsWith("/alphaclaw")) && argv[i + 1] === "start")) {
+        pids.push(name);
+      }
+    }
+    if (!pids.length) throw new Error("alphaclaw start process not found");
+    const allowed = new Set(["PATH", "RUSTUP_HOME", "CARGO_HOME", "GH_CONFIG_DIR", "ALPHACLAW_GATEWAY_ENV_PASSTHROUGH"]);
+    const booted = {};
+    for (const entry of fs.readFileSync("/proc/" + pids[0] + "/environ", "utf8").split("\0")) {
+      const eq = entry.indexOf("=");
+      if (eq <= 0) continue;
+      const k = entry.slice(0, eq);
+      if (allowed.has(k)) booted[k] = entry.slice(eq + 1);
+    }
+
+    checkPathOrder("booted alphaclaw PATH", booted.PATH);
+    if (booted.RUSTUP_HOME !== "/usr/local/rustup") throw new Error("unexpected booted RUSTUP_HOME=" + booted.RUSTUP_HOME);
+    if (booted.CARGO_HOME !== "/usr/local/cargo") throw new Error("unexpected booted CARGO_HOME=" + booted.CARGO_HOME);
+    if (booted.GH_CONFIG_DIR !== "/data/.config/gh") throw new Error("unexpected booted GH_CONFIG_DIR=" + booted.GH_CONFIG_DIR);
+    const passTokens = String(booted.ALPHACLAW_GATEWAY_ENV_PASSTHROUGH || "").split(/[\s,]+/).filter(Boolean);
+    for (const k of ["GH_CONFIG_DIR", "RUSTUP_HOME", "CARGO_HOME"]) {
+      if (!passTokens.includes(k)) throw new Error("booted ALPHACLAW_GATEWAY_ENV_PASSTHROUGH missing " + k);
+    }
+
+    const etcEnv = fs.readFileSync("/etc/environment", "utf8").split("\n");
+    if (!etcEnv.includes("RUSTUP_HOME=/usr/local/rustup")) throw new Error("/etc/environment missing RUSTUP_HOME");
+    if (!etcEnv.includes("CARGO_HOME=/usr/local/cargo")) throw new Error("/etc/environment missing CARGO_HOME");
+
+    const childEnv = filterGatewayChildEnv(
+      { ...booted, HOME: "/data", TMPDIR: "/data/tmp" },
+      { logger: {}, hatch: { passthrough: booted.ALPHACLAW_GATEWAY_ENV_PASSTHROUGH, unrestricted: false } },
+    );
+    if (childEnv.RUSTUP_HOME !== "/usr/local/rustup") throw new Error("filtered child env missing RUSTUP_HOME");
+    if (childEnv.CARGO_HOME !== "/usr/local/cargo") throw new Error("filtered child env missing CARGO_HOME");
+    if (childEnv.GH_CONFIG_DIR !== "/data/.config/gh") throw new Error("filtered child env missing GH_CONFIG_DIR");
+
+    const which = execFileSync("sh", ["-c", "command -v rustc && command -v cargo"], { env: childEnv, encoding: "utf8" }).trim();
+    if (which !== "/usr/local/cargo/bin/rustc\n/usr/local/cargo/bin/cargo") throw new Error("unexpected booted binary paths: " + which);
+
+    const etcMap = {};
+    for (const line of etcEnv) {
+      const eq = line.indexOf("=");
+      if (eq > 0) etcMap[line.slice(0, eq)] = line.slice(eq + 1);
+    }
+    // Cron-equivalent minimal environment: PATH=/usr/bin:/bin + pam_env /etc/environment
+    const cronEnv = {
+      PATH: "/usr/bin:/bin",
+      TMPDIR: etcMap.TMPDIR,
+      TEMP: etcMap.TEMP,
+      TMP: etcMap.TMP,
+      RUSTUP_HOME: etcMap.RUSTUP_HOME,
+      CARGO_HOME: etcMap.CARGO_HOME,
+    };
+    const cronWhich = execFileSync("sh", ["-c", "command -v rustc && command -v cargo"], { env: cronEnv, encoding: "utf8" }).trim();
+    if (cronWhich !== "/usr/bin/rustc\n/usr/bin/cargo") throw new Error("unexpected cron binary paths: " + cronWhich);
+
+    const dir = fs.mkdtempSync("/data/tmp/rust-boot-");
+    try {
+      const src = path.join(dir, "main.rs");
+      const bin = path.join(dir, "hello");
+      fs.writeFileSync(src, "fn main() { println!(\"hello-boot\"); }\n");
+      execFileSync("rustc", [src, "-o", bin], { env: childEnv });
+      const out = execFileSync(bin, [], { env: childEnv, encoding: "utf8" }).trim();
+      const cargoVer = execFileSync("cargo", ["--version"], { env: childEnv, encoding: "utf8" }).trim().split(" ")[1];
+      // Also compile, link, and execute a crate under the stripped cron PATH=/usr/bin:/bin
+      const cronApp = path.join(dir, "cron-app");
+      execFileSync("cargo", ["new", "--offline", "--vcs", "none", "--quiet", cronApp], { env: cronEnv });
+      execFileSync("cargo", ["build", "--offline", "--quiet", "--manifest-path", path.join(cronApp, "Cargo.toml")], { env: cronEnv });
+      const cronOut = execFileSync(path.join(cronApp, "target", "debug", "cron-app"), [], { env: cronEnv, encoding: "utf8" }).trim();
+      // OpenClaw host-exec preserves RUSTUP_HOME=/usr/local/rustup and HOME=/data
+      // while stripping CARGO_HOME: prove cargo still compiles, links, and runs.
+      const hadDataCargo = fs.existsSync("/data/.cargo");
+      const hostExecEnv = { ...childEnv, HOME: "/data" };
+      delete hostExecEnv.CARGO_HOME;
+      let agentOut;
+      try {
+        const agentApp = path.join(dir, "agent-app");
+        execFileSync("cargo", ["new", "--offline", "--vcs", "none", "--quiet", agentApp], { env: hostExecEnv });
+        execFileSync("cargo", ["build", "--offline", "--quiet", "--manifest-path", path.join(agentApp, "Cargo.toml")], { env: hostExecEnv });
+        agentOut = execFileSync(path.join(agentApp, "target", "debug", "agent-app"), [], { env: hostExecEnv, encoding: "utf8" }).trim();
+      } finally {
+        if (!hadDataCargo) fs.rmSync("/data/.cargo", { recursive: true, force: true });
+      }
+      console.log(out + "\n" + cargoVer + "\n" + cronOut + "\n" + agentOut);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  '
+  [ "$status" -eq 0 ] || { echo "booted compile/link smoke failed: $output"; false; }
+  [ "$output" = $'hello-boot\n'"${RUST_VERSION}"$'\nHello, world!\nHello, world!' ]
 }
 
 @test "X11 tools: all 37 binaries resolve and Xvfb serves a display the utilities can query, offline" {
@@ -308,7 +500,8 @@ teardown_file() {
 }
 
 @test "build tooling and service scaffolding never reach the runtime image" {
-  for p in gpg cargo rustc; do
+  # gpg is purged after importing the PGDG key; rustc/cargo are intentionally baked.
+  for p in gpg; do
     run offline "command -v $p"
     [ "$status" -ne 0 ]
   done
@@ -353,10 +546,10 @@ teardown_file() {
   [ "$output" = "/app/node_modules/.bin/openclaw" ]
   run offline 'readlink /usr/local/bin/alphaclaw'
   [ "$output" = "/app/node_modules/.bin/alphaclaw" ]
-  run offline 'test -x /usr/bin/openclaw && test -x /usr/bin/alphaclaw && test -x /usr/bin/claude'
+  run offline 'test -x /usr/bin/openclaw && test -x /usr/bin/alphaclaw && test -x /usr/bin/claude && test -x /usr/bin/rustc && test -x /usr/bin/cargo'
   [ "$status" -eq 0 ]
   run offline 'echo "$PATH"'
-  [[ "$output" == /app/node_modules/.bin:* ]]
+  [ "$output" = "/app/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/local/cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin" ]
 }
 
 # --- the checksum gate really fails the build --------------------------------------
@@ -436,7 +629,7 @@ teardown_file() {
   run docker exec "$C_BOOT" sh -c 'cat /etc/crontab /etc/cron.d/* 2>/dev/null; crontab -l 2>/dev/null; true'
   [ "$status" -eq 0 ]
   CRON="$output"
-  run grep -Ew 'caddy|tailscale|tailscaled|monolith|bun|bunx|psql|pg_dump|pg_restore|ngrok|Xvfb|xvfb-run' <<<"$CRON"
+  run grep -Ew 'caddy|tailscale|tailscaled|monolith|bun|bunx|psql|pg_dump|pg_restore|ngrok|Xvfb|xvfb-run|rustc|cargo|rustup' <<<"$CRON"
   [ "$status" -ne 0 ]
 }
 

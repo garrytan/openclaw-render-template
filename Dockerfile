@@ -14,10 +14,16 @@
 #  └──────┬─────────────────┬────────────┘                            │
 #         │ /monolith.env   │ /pg.env                                  │
 #         ▼                 │                                          │
-#  ┌─ stage monolith-build (rust:<pinned digest>) ──┐                  │
-#  │ apt: perl make ; cargo install --git Y2Z/monolith│                 │
-#  │   --rev $MONOLITH_REV --locked → /opt/monolith  │                  │
-#  └──────┬───────────────────────────────────────────┘                 │
+#  ┌─ stage rust-toolchain (rust:<pinned digest>) ──┐                  │
+#  │ minimal profile: /usr/local/{rustup,cargo}     │                  │
+#  │ (chmod -R go-w so toolchain isn't 0777)        │                  │
+#  └──────┬─────────────────────────────────────────┘                  │
+#         │ FROM rust-toolchain                                        │
+#         ▼                                                            │
+#  ┌─ stage monolith-build (FROM rust-toolchain) ────┐                 │
+#  │ apt: perl make ; cargo install --git Y2Z/monolith│                │
+#  │   --rev $MONOLITH_REV --locked → /opt/monolith  │                 │
+#  └──────┬──────────────────────────────────────────┘                 │
 #         │                 │                                          │
 #  ┌─ final (node:24-bookworm-slim) ─┼─ layer order is load-bearing ───┼──┐
 #  │ 1 apt line (git curl … tmux)                UNCHANGED             │  │
@@ -38,17 +44,24 @@
 #  │   purge gpg; git lfs install --system; smoke   (ABOVE npm layers: │  │
 #  │   alphaclaw pin bumps never re-fetch apt or move the PG minor)    │  │
 #  │ 3 npm -g claude-code@pin; npm -g @circleback/cli@pin              │  │
+#  │ 3b COPY --from=rust-toolchain /usr/local/{rustup,cargo} +         │  │
+#  │    ENV RUSTUP_HOME/CARGO_HOME/PATH + /etc/profile.d/rust.sh       │  │
+#  │    (ABOVE package.json so alphaclaw bumps never re-copy Rust)     │  │
 #  │ 4 COPY package.json; npm install            UNCHANGED             │  │
-#  │ 5 shims (/usr/bin, /usr/local/bin symlinks) UNCHANGED             │  │
+#  │ 5 shims (/usr/bin/{openclaw,alphaclaw,claude,rustc,cargo},        │  │
+#  │    /usr/local/bin/{openclaw,alphaclaw} symlinks)                  │  │
 #  │ 6 NEW COPY --from=tools bins + /etc/baked-tools.env  ◄────────────┼──┘
 #  │       COPY --from=monolith-build monolith            ◄────────────┘
-#  │   RUN . /etc/baked-tools.env; every tool --version == pin (fails the build)
+#  │   RUN . /etc/baked-tools.env; every tool --version == pin +       │
+#  │       rustc compile/link smoke (fails the build)                  │
 #  │ 7 COPY start.sh, failure-server.js; ENV PATH/TMPDIR…; mkdir /data/tmp;
 #  │   EXPOSE 3000; ENTRYPOINT tini -g; CMD /start.sh   UNCHANGED
 #  └──────────────────────────────────────────────────────────────────────┘
 #  Nothing in the image or start.sh launches tailscaled/caddy; no new ports or cron.
-#  ENV adds only GH_CONFIG_DIR=/data/.config/gh (gh's login survives redeploys) and
-#  ALPHACLAW_GATEWAY_ENV_PASSTHROUGH=GH_CONFIG_DIR (so the agent's gh reads it too).
+#  ENV adds GH_CONFIG_DIR=/data/.config/gh (gh's login survives redeploys),
+#  RUSTUP_HOME=/usr/local/rustup, CARGO_HOME=/usr/local/cargo (container-scoped
+#  Rust toolchain, never under /data), /usr/local/cargo/bin on PATH, and
+#  ALPHACLAW_GATEWAY_ENV_PASSTHROUGH=GH_CONFIG_DIR,RUSTUP_HOME,CARGO_HOME.
 #  Pins are a plain file, never ARG: Render turns every service env var into a
 #  --build-arg, so an ARG default would be a dashboard-overridable pin.
 
@@ -101,10 +114,19 @@ RUN set -eu; \
     install -m 0644 /opt/baked-tools.env /out/etc/baked-tools.env; \
     cd /; rm -rf "$work"
 
+# --- stage rust-toolchain: digest-pinned multi-arch minimal Rust toolchain
+# (rustc, cargo, rust-std, rustup; no rust-docs). Shared by monolith-build and
+# the runtime image so monolith's crates.io cache never enters the final image.
+FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS rust-toolchain
+# Upstream rust images chmod -R a+w /usr/local/{rustup,cargo}; strip group/world
+# write bits before copying into the final image so nothing can drop a rogue binary
+# into /usr/local/cargo/bin while keeping every file readable/executable.
+RUN chmod -R go-w /usr/local/rustup /usr/local/cargo
+
 # --- stage monolith-build: the upstream aarch64 prebuilt links libssl1.1 (absent from
 # bookworm), so monolith is compiled from the pinned git commit on every arch. Default
 # features = cli + vendored OpenSSL, so the binary links only glibc/libgcc_s.
-FROM rust:1.98.0-slim-bookworm@sha256:1469a27c125cb5a3aebfa4f4e4665d935b02fb72cc093b2c974b3d740e43f157 AS monolith-build
+FROM rust-toolchain AS monolith-build
 COPY --from=pins /monolith.env /monolith.env
 RUN apt-get update && apt-get install -y --no-install-recommends perl make && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
@@ -194,6 +216,38 @@ RUN npm install -g @anthropic-ai/claude-code@2.1.281 && npm cache clean --force
 # and record it. Its login stays in the user's ~/.config/circleback, never the image.
 RUN npm install -g @circleback/cli@0.3.6 && npm cache clean --force && command -v circleback && command -v cb && circleback --version && npm ls -g @circleback/cli@0.3.6
 
+# Minimal stable Rust toolchain (rustc, cargo, rust-std, rustup) copied from the
+# untouched rust-toolchain stage under container-scoped paths (never /data, which
+# Render shadows with a runtime disk mount). Sits above COPY package.json so
+# frequent alphaclaw pin bumps never invalidate or re-upload this ~620 MB layer.
+# /etc/profile.d/rust.sh restores /usr/local/cargo/bin on login shells (such as
+# Render's Shell tab) after /etc/profile resets PATH.
+COPY --from=rust-toolchain /usr/local/rustup /usr/local/rustup
+COPY --from=rust-toolchain /usr/local/cargo /usr/local/cargo
+ENV RUSTUP_HOME=/usr/local/rustup
+ENV CARGO_HOME=/usr/local/cargo
+# Place /usr/local/cargo/bin after /usr/local/sbin:/usr/local/bin (so cargo
+# binaries never shadow baked /usr/local/bin tools) and before /usr/bin (so
+# direct lookups hit /usr/local/cargo/bin ahead of the /usr/bin cron shims).
+ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/local/cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+RUN set -eu; \
+    printf '%s\n' \
+      'export RUSTUP_HOME="${RUSTUP_HOME:-/usr/local/rustup}"' \
+      'export CARGO_HOME="${CARGO_HOME:-/usr/local/cargo}"' \
+      'case ":$PATH:" in' \
+      '  *":/usr/local/cargo/bin:"*) ;;' \
+      '  *":/usr/local/bin:"*)' \
+      '    case "$PATH" in' \
+      '      /usr/local/bin:*) export PATH="/usr/local/bin:/usr/local/cargo/bin:${PATH#/usr/local/bin:}" ;;' \
+      '      *:/usr/local/bin:*) export PATH="${PATH%%:/usr/local/bin:*}:/usr/local/bin:/usr/local/cargo/bin:${PATH#*:/usr/local/bin:}" ;;' \
+      '      *) export PATH="$PATH:/usr/local/cargo/bin" ;;' \
+      '    esac' \
+      '    ;;' \
+      '  *) export PATH="$PATH:/usr/local/cargo/bin" ;;' \
+      'esac' \
+      > /etc/profile.d/rust.sh; \
+    chmod 0644 /etc/profile.d/rust.sh
+
 WORKDIR /app
 
 COPY package.json ./
@@ -202,11 +256,15 @@ RUN npm install --omit=dev --prefer-online && npm cache clean --force
 RUN printf '#!/bin/sh\nexec /app/node_modules/.bin/openclaw "$@"\n' > /usr/bin/openclaw \
  && printf '#!/bin/sh\nexec /app/node_modules/.bin/alphaclaw "$@"\n' > /usr/bin/alphaclaw \
  && printf '#!/bin/sh\nexec /usr/local/bin/claude "$@"\n' > /usr/bin/claude \
- && chmod +x /usr/bin/openclaw /usr/bin/alphaclaw /usr/bin/claude \
+ && printf '#!/bin/sh\nexec /usr/local/cargo/bin/rustc "$@"\n' > /usr/bin/rustc \
+ && printf '#!/bin/sh\nexec /usr/local/cargo/bin/cargo "$@"\n' > /usr/bin/cargo \
+ && chmod +x /usr/bin/openclaw /usr/bin/alphaclaw /usr/bin/claude /usr/bin/rustc /usr/bin/cargo \
  && ln -sf /app/node_modules/.bin/openclaw /usr/local/bin/openclaw \
  && ln -sf /app/node_modules/.bin/alphaclaw /usr/local/bin/alphaclaw \
  && /usr/bin/openclaw --version \
- && /usr/bin/claude --version
+ && /usr/bin/claude --version \
+ && /usr/bin/rustc --version \
+ && /usr/bin/cargo --version
 
 # Baked static tools land BELOW the npm layers (a tool bump never re-resolves app
 # deps) and ABOVE the script COPYs (a start.sh hotfix never re-downloads tools).
@@ -225,7 +283,14 @@ RUN set -eu; \
     test "$(bunx --version)" = "${BUN_VERSION}"; \
     test "$(monolith --version)" = "monolith ${MONOLITH_VERSION}"; \
     test "$(ngrok version)" = "ngrok version ${NGROK_VERSION}"; \
-    test "$(gh --version | head -n1 | cut -d' ' -f3)" = "${GH_VERSION}"
+    test "$(gh --version | head -n1 | cut -d' ' -f3)" = "${GH_VERSION}"; \
+    test "$(rustc --version | cut -d' ' -f2)" = "${RUST_VERSION}"; \
+    test "$(cargo --version | cut -d' ' -f2)" = "${RUST_VERSION}"; \
+    scratch="$(mktemp -d)"; \
+    printf 'fn main() { println!("ok"); }\n' > "$scratch/main.rs"; \
+    rustc "$scratch/main.rs" -o "$scratch/hello"; \
+    test "$("$scratch/hello")" = "ok"; \
+    rm -rf "$scratch"
 
 COPY start.sh /start.sh
 COPY failure-server.js /failure-server.js
@@ -238,10 +303,12 @@ ENV ALPHACLAW_ROOT_DIR=/data
 # survives redeploys. Never under /data/.openclaw: AlphaClaw makes that folder a
 # git repo and pushes it to the user's GitHub remote. No token is in the image.
 # AlphaClaw passes only allowlisted env keys to the OpenClaw gateway, and the
-# gateway sets XDG_CONFIG_HOME=/data/.openclaw, so without the passthrough the
-# agent's gh would keep its login in /data/.openclaw/gh instead.
+# gateway sets HOME=/data and XDG_CONFIG_HOME=/data/.openclaw, so without the
+# passthrough the agent's gh would keep its login in /data/.openclaw/gh and
+# rustup/cargo would look for toolchains under /data/.rustup instead of
+# /usr/local/rustup.
 ENV GH_CONFIG_DIR=/data/.config/gh
-ENV ALPHACLAW_GATEWAY_ENV_PASSTHROUGH=GH_CONFIG_DIR
+ENV ALPHACLAW_GATEWAY_ENV_PASSTHROUGH=GH_CONFIG_DIR,RUSTUP_HOME,CARGO_HOME
 
 # Route temp onto the persistent disk instead of the container's ephemeral /tmp.
 # OpenClaw is migrating hardcoded /tmp callsites to TMPDIR-aware APIs; any code
