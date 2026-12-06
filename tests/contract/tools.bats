@@ -325,7 +325,7 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   [ "$status" -ne 0 ]
   while read -r src; do
     case "$src" in
-      package.json|start.sh|failure-server.js|baked-tools.env|debug-start.sh) ;;
+      package.json|start.sh|failure-server.js|baked-tools.env|cad-requirements.txt|debug-start.sh) ;;
       *) echo "unexpected COPY source: $src"; false ;;
     esac
   done < <(grep '^COPY ' "$DF" | grep -v -- '--from=' | awk '{print $2}')
@@ -488,12 +488,19 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   grep -qF 'if [ "$arch" != "arm64" ]; then' <<<"$final"
   grep -qF 'apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross;' <<<"$final"
   grep -qF 'dpkg-query -W gcc-aarch64-linux-gnu libc6-dev-arm64-cross;' <<<"$final"
-  # Linker lives in /.cargo/config.toml (never CARGO_TARGET_*_LINKER, which
-  # OpenClaw's host exec sanitizer blocks, and never under /usr/local/cargo,
-  # because CARGO_HOME is stripped).
-  grep -qF 'install -d -m 0755 /.cargo;' <<<"$final"
-  grep -qF 'linker = "aarch64-linux-gnu-gcc"' <<<"$final"
-  grep -qF '> /.cargo/config.toml;' <<<"$final"
+  # Non-arm64 fallback linker lives in a /usr/local/cargo/bin/rustc wrapper
+  # (never CARGO_TARGET_*_LINKER, which OpenClaw's host exec sanitizer blocks,
+  # and never /.cargo/config.toml, which Cargo reads ahead of /data/.cargo/config.toml
+  # whenever cwd is /app with --manifest-path). Must rm -f first so writing the
+  # script never truncates the hardlinked /usr/local/cargo/bin/rustup binary.
+  run grep -F '/.cargo/config.toml' <<<"$DF_CODE"
+  [ "$status" -ne 0 ]
+  grep -qF 'test -x /usr/local/cargo/bin/rustup;' <<<"$final"
+  grep -qF 'rm -f /usr/local/cargo/bin/rustc;' <<<"$final"
+  grep -qF 'exec -a rustc /usr/local/cargo/bin/rustup' <<<"$final"
+  grep -qF -- '-C linker=/usr/bin/aarch64-linux-gnu-gcc' <<<"$final"
+  grep -qF 'chmod 0755 /usr/local/cargo/bin/rustc;' <<<"$final"
+  grep -qF 'rustc --target aarch64-unknown-linux-gnu' <<<"$final"
   grep -qF 'env -u CARGO_HOME' <<<"$final"
   run grep -E 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER' <<<"$DF_CODE"
   [ "$status" -ne 0 ]
@@ -503,19 +510,64 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   grep -qw 'libc6-dev-arm64-cross' <<<"$header"
 }
 
-@test "Dockerfile: parametric CAD venv is wheel-only, container-scoped, pinned, and wrapped on PATH" {
+@test "Dockerfile: parametric CAD venv is hash-locked, wheel-only, container-scoped, pinned, and wrapped on PATH" {
   cad_ver=$(env_value CADQUERY_VERSION)
   tri_ver=$(env_value TRIMESH_VERSION)
   np_ver=$(env_value NUMPY_VERSION)
   [ -n "$cad_ver" ] && [ -n "$tri_ver" ] && [ -n "$np_ver" ]
+  req="$REPO/cad-requirements.txt"
+  [ -s "$req" ]
+  # Lockfile pins must match baked-tools.env and every package must be == pinned with sha256 hashes
+  grep -qE "^cadquery==${cad_ver} " "$req"
+  grep -qE "^trimesh==${tri_ver} " "$req"
+  grep -qE "^numpy==${np_ver} " "$req"
+  run grep -i latest "$req"
+  [ "$status" -ne 0 ]
+  # Every non-comment, non-blank line in cad-requirements.txt is either a pinned pkg==ver or a --hash=sha256 line
+  python3 - "$req" <<'PY'
+import re, sys
+pkg_re = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9._+!-]+( ; .+)? \\$')
+hash_re = re.compile(r'^    --hash=sha256:[0-9a-f]{64}( \\)?$')
+lines = [l.rstrip('\r\n') for l in open(sys.argv[1], encoding='utf-8')]
+pkgs = 0
+in_pkg = False
+has_hash = False
+for idx, line in enumerate(lines, 1):
+    if not line.strip() or line.lstrip().startswith('#'):
+        continue
+    if pkg_re.match(line):
+        if in_pkg and not has_hash:
+            raise SystemExit(f"package before line {idx} has no sha256 hash")
+        pkgs += 1
+        in_pkg = True
+        has_hash = False
+    elif hash_re.match(line):
+        if not in_pkg:
+            raise SystemExit(f"orphan hash on line {idx}")
+        has_hash = True
+        if not line.endswith('\\'):
+            in_pkg = False
+    else:
+        raise SystemExit(f"unexpected lockfile line {idx}: {line}")
+if in_pkg and not has_hash:
+    raise SystemExit("final package has no sha256 hash")
+assert pkgs >= 3, f"expected >=3 packages, got {pkgs}"
+PY
   cad_stage=$(stage_text cad-venv)
-  grep -qF 'python3-venv' <<<"$cad_stage"
+  # apt runs before COPY so lockfile bumps reuse the apt layer
+  apt_line=$(grep -n 'apt-get install.*python3-venv' <<<"$cad_stage" | head -1 | cut -d: -f1)
+  copy_req_line=$(grep -n '^COPY cad-requirements.txt /cad-requirements.txt$' <<<"$cad_stage" | head -1 | cut -d: -f1)
+  [ -n "$apt_line" ] && [ -n "$copy_req_line" ] && [ "$apt_line" -lt "$copy_req_line" ]
   grep -qF 'python3 -m venv /usr/local/cad-venv;' <<<"$cad_stage"
   grep -qF -- '--no-cache-dir' <<<"$cad_stage"
   grep -qF -- '--only-binary=:all:' <<<"$cad_stage"
-  grep -qF '"cadquery==${CADQUERY_VERSION}"' <<<"$cad_stage"
-  grep -qF '"trimesh==${TRIMESH_VERSION}"' <<<"$cad_stage"
-  grep -qF '"numpy==${NUMPY_VERSION}"' <<<"$cad_stage"
+  grep -qF -- '--require-hashes' <<<"$cad_stage"
+  grep -qF -- '--no-deps' <<<"$cad_stage"
+  grep -qF -- '-r /cad-requirements.txt;' <<<"$cad_stage"
+  grep -qF '/usr/local/cad-venv/bin/pip check;' <<<"$cad_stage"
+  grep -qF 'CADQUERY_VERSION="$CADQUERY_VERSION"' <<<"$cad_stage"
+  grep -qF 'TRIMESH_VERSION="$TRIMESH_VERSION"' <<<"$cad_stage"
+  grep -qF 'NUMPY_VERSION="$NUMPY_VERSION"' <<<"$cad_stage"
   grep -qF 'chmod -R go-w /usr/local/cad-venv;' <<<"$cad_stage"
   final=$(final_text)
   final_code=$(grep -vE '^[[:space:]]*#' <<<"$final")
@@ -526,9 +578,12 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   # python3-venv stays build-only in cad-venv stage, never installed into final
   run grep -E 'python3-venv' <<<"$final_code"
   [ "$status" -ne 0 ]
-  # Wrappers (not symlinks, so PEP 405 pyvenv.cfg resolves reliably) on both PATH and cron PATH
+  # Wrappers (not symlinks, so PEP 405 pyvenv.cfg resolves reliably) on both PATH and cron PATH,
+  # routing matplotlib cache under TMPDIR when MPLCONFIGDIR is unset
+  grep -qF 'export MPLCONFIGDIR="${TMPDIR%/}/matplotlib"' <<<"$final_code"
   grep -qF 'exec /usr/local/cad-venv/bin/python3 "$@"' <<<"$final_code"
   grep -qF '> /usr/local/bin/cad-python' <<<"$final_code"
+  grep -qF 'exec /usr/local/bin/cad-python "$@"' <<<"$final_code"
   grep -qF '> /usr/bin/cad-python' <<<"$final_code"
   run grep -E 'ln -s.*/cad-python' <<<"$final_code"
   [ "$status" -ne 0 ]

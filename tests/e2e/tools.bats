@@ -425,17 +425,18 @@ EOF
     run offline 'aarch64-linux-gnu-gcc --version | head -1'
     [ "$status" -eq 0 ]
     grep -q 'aarch64-linux-gnu-gcc' <<<"$output"
-    run offline 'stat -c "%a" /.cargo; stat -c "%a" /.cargo/config.toml; cat /.cargo/config.toml'
-    [ "$status" -eq 0 ]
-    grep -q 'linker = "aarch64-linux-gnu-gcc"' <<<"$output"
-    [ "$(head -1 <<<"$output")" = "755" ]
-    [ "$(sed -n '2p' <<<"$output")" = "644" ]
+    # No /.cargo/config.toml (which would shadow /data/.cargo/config.toml from cwd=/app);
+    # instead /usr/local/cargo/bin/rustc is a fallback wrapper (0755) while rustup remains ELF.
+    run offline 'test ! -e /.cargo/config.toml && test -x /usr/local/cargo/bin/rustup && test "$(od -An -tx1 -N4 /usr/local/cargo/bin/rustup | tr -d " \n")" = "7f454c46" && stat -c "%a" /usr/local/cargo/bin/rustc'
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$output" = "755" ]
   fi
 
   # Prove real AlphaClaw filterGatewayChildEnv -> real OpenClaw sanitizeHostExecEnv
-  # (which strips CARGO_HOME and blocks CARGO_TARGET_*_LINKER) + shell + cron all
-  # cross-compile and link a valid aarch64 ELF binary on the booted /data container,
-  # and prove project .cargo/config.toml still overrides /.cargo/config.toml.
+  # (which strips CARGO_HOME and blocks CARGO_TARGET_*_LINKER) + shell + cron + direct
+  # rustc all cross-compile and link a valid aarch64 ELF binary on the booted /data
+  # container, AND prove both /data/.cargo/config.toml (even from cwd=/app with
+  # --manifest-path) and project .cargo/config.toml override the fallback linker.
   run docker exec -e "TEST_ARCH=${ARCH}" "$C_BOOT" node -e '
     (async () => {
       const fs = require("node:fs");
@@ -482,8 +483,36 @@ EOF
           if (!isArm64Elf(bin)) throw new Error(label + " did not produce an aarch64 ELF64 binary");
         }
 
-        // Project .cargo/config.toml must still win over /.cargo/config.toml
+        // Direct rustc --target aarch64-unknown-linux-gnu under sanitized exec env
+        const rawSrc = path.join(dir, "raw.rs");
+        const rawBin = path.join(dir, "raw-arm64");
+        fs.writeFileSync(rawSrc, "fn main() {}\n");
+        execFileSync("rustc", ["--target", "aarch64-unknown-linux-gnu", rawSrc, "-o", rawBin], { env: execEnv });
+        if (!isArm64Elf(rawBin)) throw new Error("direct rustc did not produce an aarch64 ELF64 binary");
+
+        // On non-arm64 hosts, both /data/.cargo/config.toml (invoked from cwd=/app with
+        // --manifest-path and CARGO_HOME stripped) and project .cargo/config.toml must
+        // override the fallback rustc wrapper linker.
         if (process.env.TEST_ARCH !== "arm64") {
+          const dataCfgDir = "/data/.cargo";
+          const dataCfgPath = path.join(dataCfgDir, "config.toml");
+          const prevDataCfg = fs.existsSync(dataCfgPath) ? fs.readFileSync(dataCfgPath) : null;
+          try {
+            fs.mkdirSync(dataCfgDir, { recursive: true });
+            fs.writeFileSync(dataCfgPath, "[target.aarch64-unknown-linux-gnu]\nlinker = \"/nonexistent-data-linker\"\n");
+            let dataOverrideHit = false;
+            try {
+              execFileSync("cargo", ["build", "--offline", "--quiet", "--target", "aarch64-unknown-linux-gnu", "--manifest-path", manifest, "--target-dir", path.join(dir, "target-data-override")], { cwd: "/app", env: execEnv, stdio: "pipe" });
+            } catch (e) {
+              const errText = String(e.stderr || "") + String(e.stdout || "");
+              dataOverrideHit = errText.includes("/nonexistent-data-linker");
+            }
+            if (!dataOverrideHit) throw new Error("/data/.cargo/config.toml did not override fallback linker from cwd=/app");
+          } finally {
+            if (prevDataCfg === null) fs.rmSync(dataCfgPath, { force: true });
+            else fs.writeFileSync(dataCfgPath, prevDataCfg);
+          }
+
           const projCfgDir = path.join(appDir, ".cargo");
           fs.mkdirSync(projCfgDir, { recursive: true });
           fs.writeFileSync(path.join(projCfgDir, "config.toml"), "[target.aarch64-unknown-linux-gnu]\nlinker = \"/nonexistent-override-linker\"\n");
@@ -494,7 +523,7 @@ EOF
             const errText = String(e.stderr || "") + String(e.stdout || "");
             overrideHit = errText.includes("/nonexistent-override-linker");
           }
-          if (!overrideHit) throw new Error("project .cargo/config.toml did not override /.cargo/config.toml");
+          if (!overrideHit) throw new Error("project .cargo/config.toml did not override fallback linker");
         }
         console.log("arm64-ok");
       } finally {
@@ -536,9 +565,29 @@ EOF
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$output" = "/usr/local/cad-venv ${CADQUERY_VERSION} ${TRIMESH_VERSION} ${NUMPY_VERSION}" ]
 
+  # Transitive dependency consistency (installed via --require-hashes --no-deps)
+  run offline '/usr/local/cad-venv/bin/pip check'
+  [ "$status" -eq 0 ] || { echo "pip check failed: $output"; false; }
+
   # Out-of-scope gdstk must not be installed
   run offline 'cad-python -c "import gdstk"'
   [ "$status" -ne 0 ]
+
+  # matplotlib cache defaults under TMPDIR (/data/tmp/matplotlib), never git-synced XDG_CONFIG_HOME (/data/.openclaw)
+  run docker exec "$C_BOOT" sh -c '
+    rm -rf /data/.openclaw/matplotlib /data/tmp/matplotlib &&
+    out1="$(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/data XDG_CONFIG_HOME=/data/.openclaw TMPDIR=/data/tmp cad-python -c "import matplotlib; print(matplotlib.get_configdir())")" &&
+    out2="$(env -i PATH=/usr/bin:/bin HOME=/data XDG_CONFIG_HOME=/data/.openclaw TMPDIR=/data/tmp /usr/bin/cad-python -c "import matplotlib; print(matplotlib.get_configdir())")" &&
+    out3="$(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/data XDG_CONFIG_HOME=/data/.openclaw TMPDIR=/data/tmp MPLCONFIGDIR=/data/tmp/custom-mpl cad-python -c "import matplotlib; print(matplotlib.get_configdir())")" &&
+    test "$out1" = "/data/tmp/matplotlib" &&
+    test "$out2" = "/data/tmp/matplotlib" &&
+    test "$out3" = "/data/tmp/custom-mpl" &&
+    test ! -e /data/.openclaw/matplotlib &&
+    rm -rf /data/tmp/matplotlib /data/tmp/custom-mpl &&
+    echo "mpl-ok"
+  '
+  [ "$status" -eq 0 ] || { echo "MPLCONFIGDIR check failed: $output"; false; }
+  [ "$output" = "mpl-ok" ]
 
   # Real parametric CAD export (STEP, STL, SVG, DXF) + trimesh validation on booted /data container
   run docker exec "$C_BOOT" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/data TMPDIR=/data/tmp cad-python -c '

@@ -17,8 +17,9 @@
 #         ▼                 │       ▼                                  │
 #  ┌─ stage rust-toolchain (rust:<pinned digest>) ──┐  ┌─ stage cad-venv (node:24-bookworm-slim) ─┐
 #  │ minimal profile + aarch64-unknown-linux-gnu    │  │ apt: python3 python3-venv (build-only)   │
-#  │ /usr/local/{rustup,cargo} (chmod -R go-w)      │  │ pip --only-binary=:all: cadquery/trimesh/│
-#  └──────┬─────────────────────────────────────────┘  │   numpy → /usr/local/cad-venv (go-w)     │
+#  │ /usr/local/{rustup,cargo} (chmod -R go-w)      │  │ pip --only-binary=:all: --require-hashes │
+#  └──────┬─────────────────────────────────────────┘  │   --no-deps -r cad-requirements.txt      │
+#                                                      │   + pip check → /usr/local/cad-venv(go-w)│
 #         │ FROM rust-toolchain                        └──────────────────────────┬───────────────┘
 #         ▼                                                                       │
 #  ┌─ stage monolith-build (FROM rust-toolchain) ────┐                            │
@@ -52,7 +53,7 @@
 #  │ 3 npm -g claude-code@pin; npm -g @circleback/cli@pin                         │  │
 #  │ 3b COPY --from=rust-toolchain /usr/local/{rustup,cargo} +                    │  │
 #  │    ENV RUSTUP_HOME/CARGO_HOME/PATH + /etc/profile.d/rust.sh +                │  │
-#  │    /.cargo/config.toml (non-arm64 aarch64 linker, survives sanitized env)    │  │
+#  │    /usr/local/cargo/bin/rustc fallback wrapper (non-arm64 aarch64 linker)    │  │
 #  │ 3c COPY --from=cad-venv /usr/local/cad-venv /usr/local/cad-venv  ◄───────────┘  │
 #  │    (3b + 3c sit ABOVE package.json so alphaclaw bumps reuse both layers)        │
 #  │ 4 COPY package.json; npm install            UNCHANGED                           │
@@ -150,21 +151,23 @@ RUN set -eu; \
     test "$(/opt/monolith/bin/monolith --version)" = "monolith ${MONOLITH_VERSION}"
 
 # --- stage cad-venv: container-scoped parametric CAD Python venv (cadquery,
-# trimesh, numpy; wheel-only on Debian bookworm Python 3.11; never under /data).
-# Keyed only on /cad.env so python3-venv stays out of the final image and
-# unrelated tool or alphaclaw pin bumps reuse this cached layer.
+# trimesh, numpy + full transitive closure hash-locked in cad-requirements.txt;
+# wheel-only on Debian bookworm Python 3.11; never under /data).
+# apt runs before COPY so lockfile bumps reuse the apt layer, and keying only on
+# /cad.env + cad-requirements.txt keeps python3-venv out of the final image and
+# lets unrelated tool or alphaclaw pin bumps reuse this cached layer.
 FROM node:24-bookworm-slim AS cad-venv
-COPY --from=pins /cad.env /cad.env
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 python3-venv && rm -rf /var/lib/apt/lists/*
+COPY --from=pins /cad.env /cad.env
+COPY cad-requirements.txt /cad-requirements.txt
 RUN set -eu; \
     . /cad.env; \
     python3 -m venv /usr/local/cad-venv; \
-    /usr/local/cad-venv/bin/pip install --no-cache-dir --disable-pip-version-check --retries 5 --timeout 60 --only-binary=:all: \
-      "cadquery==${CADQUERY_VERSION}" \
-      "trimesh==${TRIMESH_VERSION}" \
-      "numpy==${NUMPY_VERSION}"; \
+    /usr/local/cad-venv/bin/pip install --no-cache-dir --disable-pip-version-check --retries 5 --timeout 60 --only-binary=:all: --require-hashes --no-deps -r /cad-requirements.txt; \
+    /usr/local/cad-venv/bin/pip check; \
+    CADQUERY_VERSION="$CADQUERY_VERSION" TRIMESH_VERSION="$TRIMESH_VERSION" NUMPY_VERSION="$NUMPY_VERSION" /usr/local/cad-venv/bin/python3 -c 'import importlib.metadata as m, os; assert m.version("cadquery") == os.environ["CADQUERY_VERSION"]; assert m.version("trimesh") == os.environ["TRIMESH_VERSION"]; assert m.version("numpy") == os.environ["NUMPY_VERSION"]'; \
     chmod -R go-w /usr/local/cad-venv; \
-    rm -rf /cad.env
+    rm -rf /cad.env /cad-requirements.txt
 
 # --- final image
 FROM node:24-bookworm-slim
@@ -302,9 +305,49 @@ RUN set -eu; \
       > /etc/profile.d/rust.sh; \
     chmod 0644 /etc/profile.d/rust.sh; \
     if [ "$(dpkg --print-architecture)" != "arm64" ]; then \
-      install -d -m 0755 /.cargo; \
-      printf '[target.aarch64-unknown-linux-gnu]\nlinker = "aarch64-linux-gnu-gcc"\n' > /.cargo/config.toml; \
-      chmod 0644 /.cargo/config.toml; \
+      test -x /usr/local/cargo/bin/rustup; \
+      rm -f /usr/local/cargo/bin/rustc; \
+      printf '%s\n' \
+        '#!/bin/bash' \
+        'set -eu' \
+        'target=""' \
+        'has_linker=0' \
+        'prev=""' \
+        'for arg in "$@"; do' \
+        '  if [ "$prev" = "--target" ]; then' \
+        '    target="$arg"' \
+        '    prev=""' \
+        '    continue' \
+        '  fi' \
+        '  if [ "$prev" = "-C" ]; then' \
+        '    case "$arg" in' \
+        '      linker=*|linker-flavor=*) has_linker=1 ;;' \
+        '    esac' \
+        '    prev=""' \
+        '    continue' \
+        '  fi' \
+        '  case "$arg" in' \
+        '    --target) prev="--target" ;;' \
+        '    --target=*) target="${arg#--target=}" ;;' \
+        '    -C|--codegen) prev="-C" ;;' \
+        '    -Clinker=*|-Clinker-flavor=*|--codegen=linker=*|--codegen=linker-flavor=*) has_linker=1 ;;' \
+        '  esac' \
+        'done' \
+        'if [ "$target" = "aarch64-unknown-linux-gnu" ] && [ "$has_linker" -eq 0 ]; then' \
+        '  case "${1-}" in' \
+        '    +*)' \
+        '      tc="$1"' \
+        '      shift' \
+        '      exec -a rustc /usr/local/cargo/bin/rustup "$tc" -C linker=/usr/bin/aarch64-linux-gnu-gcc "$@"' \
+        '      ;;' \
+        '    *)' \
+        '      exec -a rustc /usr/local/cargo/bin/rustup -C linker=/usr/bin/aarch64-linux-gnu-gcc "$@"' \
+        '      ;;' \
+        '  esac' \
+        'fi' \
+        'exec -a rustc /usr/local/cargo/bin/rustup "$@"' \
+        > /usr/local/cargo/bin/rustc; \
+      chmod 0755 /usr/local/cargo/bin/rustc; \
     fi
 
 # Container-scoped parametric CAD Python venv (cadquery, trimesh, numpy; never
@@ -322,8 +365,8 @@ RUN printf '#!/bin/sh\nexec /app/node_modules/.bin/openclaw "$@"\n' > /usr/bin/o
  && printf '#!/bin/sh\nexec /usr/local/bin/claude "$@"\n' > /usr/bin/claude \
  && printf '#!/bin/sh\nexec /usr/local/cargo/bin/rustc "$@"\n' > /usr/bin/rustc \
  && printf '#!/bin/sh\nexec /usr/local/cargo/bin/cargo "$@"\n' > /usr/bin/cargo \
- && printf '#!/bin/sh\nexec /usr/local/cad-venv/bin/python3 "$@"\n' > /usr/local/bin/cad-python \
- && printf '#!/bin/sh\nexec /usr/local/cad-venv/bin/python3 "$@"\n' > /usr/bin/cad-python \
+ && printf '%s\n' '#!/bin/sh' 'if [ -z "${MPLCONFIGDIR:-}" ] && [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ]' 'then' '  export MPLCONFIGDIR="${TMPDIR%/}/matplotlib"' 'fi' 'exec /usr/local/cad-venv/bin/python3 "$@"' > /usr/local/bin/cad-python \
+ && printf '#!/bin/sh\nexec /usr/local/bin/cad-python "$@"\n' > /usr/bin/cad-python \
  && chmod +x /usr/bin/openclaw /usr/bin/alphaclaw /usr/bin/claude /usr/bin/rustc /usr/bin/cargo /usr/local/bin/cad-python /usr/bin/cad-python \
  && ln -sf /app/node_modules/.bin/openclaw /usr/local/bin/openclaw \
  && ln -sf /app/node_modules/.bin/alphaclaw /usr/local/bin/alphaclaw \
@@ -355,10 +398,13 @@ RUN set -eu; \
     test "$(rustc --version | cut -d' ' -f2)" = "${RUST_VERSION}"; \
     test "$(cargo --version | cut -d' ' -f2)" = "${RUST_VERSION}"; \
     rustup target list --installed | grep -qx 'aarch64-unknown-linux-gnu'; \
+    cargo_before="$(ls -A /usr/local/cargo | LC_ALL=C sort)"; \
     scratch="$(mktemp -d)"; \
     printf 'fn main() { println!("ok"); }\n' > "$scratch/main.rs"; \
     rustc "$scratch/main.rs" -o "$scratch/hello"; \
     test "$("$scratch/hello")" = "ok"; \
+    rustc --target aarch64-unknown-linux-gnu "$scratch/main.rs" -o "$scratch/hello-arm64"; \
+    node -e 'const b = require("node:fs").readFileSync(process.argv[1]); if (b[0]!==0x7f||b[1]!==0x45||b[2]!==0x4c||b[3]!==0x46||b[4]!==2||b.readUInt16LE(18)!==0xb7) process.exit(1);' "$scratch/hello-arm64"; \
     cargo new --offline --vcs none --quiet "$scratch/arm64app"; \
     cargo build --offline --quiet --target aarch64-unknown-linux-gnu --manifest-path "$scratch/arm64app/Cargo.toml"; \
     node -e 'const b = require("node:fs").readFileSync(process.argv[1]); if (b[0]!==0x7f||b[1]!==0x45||b[2]!==0x4c||b[3]!==0x46||b[4]!==2||b.readUInt16LE(18)!==0xb7) process.exit(1);' "$scratch/arm64app/target/aarch64-unknown-linux-gnu/debug/arm64app"; \
@@ -366,8 +412,9 @@ RUN set -eu; \
     env -u CARGO_HOME HOME="$scratch/home" cargo build --offline --quiet --target aarch64-unknown-linux-gnu --manifest-path "$scratch/arm64app/Cargo.toml" --target-dir "$scratch/arm64-stripped"; \
     node -e 'const b = require("node:fs").readFileSync(process.argv[1]); if (b[0]!==0x7f||b[1]!==0x45||b[2]!==0x4c||b[3]!==0x46||b[4]!==2||b.readUInt16LE(18)!==0xb7) process.exit(1);' "$scratch/arm64-stripped/aarch64-unknown-linux-gnu/debug/arm64app"; \
     test "$(command -v cad-python)" = "/usr/local/bin/cad-python"; \
-    env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$scratch/home" CADQUERY_VERSION="$CADQUERY_VERSION" TRIMESH_VERSION="$TRIMESH_VERSION" NUMPY_VERSION="$NUMPY_VERSION" OUT_DIR="$scratch/cad" cad-python -c 'import os, sys, cadquery as cq, trimesh, numpy as np; assert sys.prefix == "/usr/local/cad-venv", sys.prefix; assert cq.__version__ == os.environ["CADQUERY_VERSION"], cq.__version__; assert trimesh.__version__ == os.environ["TRIMESH_VERSION"], trimesh.__version__; assert np.__version__ == os.environ["NUMPY_VERSION"], np.__version__; d = os.environ["OUT_DIR"]; os.makedirs(d, exist_ok=True); wp = cq.Workplane("XY").box(10, 10, 10); cq.exporters.export(wp, os.path.join(d, "b.step")); cq.exporters.export(wp, os.path.join(d, "b.stl")); cq.exporters.export(wp, os.path.join(d, "b.svg")); cq.exporters.export(wp.section(), os.path.join(d, "b.dxf")); m = trimesh.load(os.path.join(d, "b.stl")); assert m.is_watertight and abs(m.volume - 1000.0) < 1e-3, (m.is_watertight, m.volume)'; \
-    rm -rf "$scratch" /usr/local/cargo/.global-cache /usr/local/cargo/.package-cache /usr/local/cargo/.package-cache-mutate
+    env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$scratch/home" CADQUERY_VERSION="$CADQUERY_VERSION" TRIMESH_VERSION="$TRIMESH_VERSION" NUMPY_VERSION="$NUMPY_VERSION" OUT_DIR="$scratch/cad" cad-python -c 'import os, sys, cadquery as cq, trimesh, numpy as np; assert sys.prefix == "/usr/local/cad-venv", sys.prefix; assert cq.__version__ == os.environ["CADQUERY_VERSION"], cq.__version__; assert trimesh.__version__ == os.environ["TRIMESH_VERSION"], trimesh.__version__; assert np.__version__ == os.environ["NUMPY_VERSION"], np.__version__; d = os.environ["OUT_DIR"]; os.makedirs(d, exist_ok=True); wp = cq.Workplane("XY").box(10, 10, 10); outs = {"b.step": "ISO-10303-21", "b.stl": None, "b.svg": "<svg", "b.dxf": "EOF"}; cq.exporters.export(wp, os.path.join(d, "b.step")); cq.exporters.export(wp, os.path.join(d, "b.stl")); cq.exporters.export(wp, os.path.join(d, "b.svg")); cq.exporters.export(wp.section(), os.path.join(d, "b.dxf")); assert all(os.path.getsize(os.path.join(d, k)) > 0 and (tok is None or tok in open(os.path.join(d, k), encoding="utf-8", errors="replace").read()) for k, tok in outs.items()); m = trimesh.load(os.path.join(d, "b.stl")); assert m.is_watertight and abs(m.volume - 1000.0) < 1e-3, (m.is_watertight, m.volume)'; \
+    rm -rf "$scratch" /usr/local/cargo/.global-cache /usr/local/cargo/.package-cache /usr/local/cargo/.package-cache-mutate; \
+    test "$(ls -A /usr/local/cargo | LC_ALL=C sort)" = "$cargo_before"
 
 COPY start.sh /start.sh
 COPY failure-server.js /failure-server.js
