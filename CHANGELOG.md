@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.69] - 2026-12-06
+
+### Changed
+- Baked Tailscale (`tailscale` and `tailscaled`) is updated from `1.102.3` to `1.106.4` (both `amd64` and `arm64` SHA-256 checksums verified against `pkgs.tailscale.com/stable/` sidecars in `baked-tools.env`).
+- Container-scoped Tailscale device policy `/etc/tailscale/syspolicy.json` (`{"InstallUpdates": "never"}`, mode `0644`) is now baked into the image. Because `tailscaled` loads `/etc/tailscale/syspolicy.json` by default via `--syspolicy-file`, this prevents `c2n` and offline Tailscale auto-updates from overwriting `/usr/local/bin/tailscale*` or invoking `systemctl restart tailscaled.service` inside the container — even when persisted Tailscale state under `/data` previously enabled auto-updates or `tailscale set --auto-update=true` is run. Upgrading Tailscale remains an explicit image pin bump in `baked-tools.env`.
+- AlphaClaw stays pinned at v0.10.372 (d77633f1) on OpenClaw 2026.12.3 and `node:24-bookworm-slim`, with no data migration.
+
 ## [2.0.0.68] - 2026-12-06
 
 ### Added

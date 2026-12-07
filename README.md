@@ -185,7 +185,7 @@ The image ships a fixed set of operator/agent tools so they survive redeploys in
 | Tool                                                                     | Version         | Source                                                       | Verification                        | Path                                                              | License      |
 | ------------------------------------------------------------------------ | --------------- | ------------------------------------------------------------ | ----------------------------------- | ----------------------------------------------------------------- | ------------ |
 | Caddy                                                                    | 2.11.4          | GitHub release tarball                                       | SHA-512 from upstream `checksums.txt` | `/usr/local/bin/caddy`                                            | Apache-2.0   |
-| Tailscale (`tailscale`, `tailscaled`)                                    | 1.102.3         | pkgs.tailscale.com static tgz                                | SHA-256 sidecar                     | `/usr/local/bin/{tailscale,tailscaled}`                           | BSD-3-Clause |
+| Tailscale (`tailscale`, `tailscaled`)                                    | 1.106.4         | pkgs.tailscale.com static tgz                                | SHA-256 sidecar                     | `/usr/local/bin/{tailscale,tailscaled}`, `/etc/tailscale/syspolicy.json` | BSD-3-Clause |
 | Bun (`bun`, `bunx`)                                                      | 1.4.4           | GitHub release zip                                           | SHA-256 from `SHASUMS256.txt`       | `/usr/local/bin/{bun,bunx}`                                       | MIT          |
 | ngrok | 3.39.13 | ngrok's versioned release tarball (bin.equinox.io) | SHA-256 pinned in `baked-tools.env` (ngrok publishes no checksum file; matches Arch's AUR package) | `/usr/local/bin/ngrok` | ngrok Terms of Service (proprietary) |
 | GitHub CLI (`gh`) | 2.105.0 | cli/cli GitHub release tarball | SHA-256 from upstream `gh_<ver>_checksums.txt` | `/usr/local/bin/gh` | MIT |
@@ -209,7 +209,7 @@ The image ships a fixed set of operator/agent tools so they survive redeploys in
 
 These are things an operator *may* run by hand from the Render **Shell** tab. None of them is wired into boot; keep any state on the persistent disk (`/data`) or it is gone after the next redeploy.
 
-- **Tailscale** — Render containers have no TUN device or `CAP_NET_ADMIN`, so userspace networking mode is required, and the state file must live under `/data` or you re-authenticate after every redeploy:
+- **Tailscale** — Render containers have no TUN device or `CAP_NET_ADMIN`, so userspace networking mode is required, and the state file must live under `/data` or you re-authenticate after every redeploy. The image bakes `/etc/tailscale/syspolicy.json` (`{"InstallUpdates": "never"}`) so `tailscaled` never self-updates inside the container; upgrade Tailscale by bumping `baked-tools.env` and redeploying:
 
   ```sh
   mkdir -p /data/tailscale
