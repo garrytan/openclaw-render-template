@@ -156,6 +156,8 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   grep -qF '= "v${CADDY_VERSION}"' <<<"$final"
   grep -qF '= "${TAILSCALE_VERSION}"' <<<"$final"
   grep -qF 'test -x /usr/local/bin/tailscaled' <<<"$final"
+  grep -qF "test \"\$(stat -c '%a' /etc/tailscale/syspolicy.json)\" = \"644\"" <<<"$final"
+  grep -qF 'p.InstallUpdates !== "never"' <<<"$final"
   grep -qF 'test "$(bun --version)" = "${BUN_VERSION}"' <<<"$final"
   grep -qF 'test "$(bunx --version)" = "${BUN_VERSION}"' <<<"$final"
   grep -qF 'test "$(monolith --version)" = "monolith ${MONOLITH_VERSION}"' <<<"$final"
@@ -207,11 +209,12 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   shim=$(line_of '/usr/bin/claude --version')
   ctools=$(line_of '^COPY --from=tools /out/usr/local/bin/ /usr/local/bin/$')
   cenv=$(line_of '^COPY --from=tools /out/etc/baked-tools.env /etc/baked-tools.env$')
+  ctspolicy=$(line_of '^COPY --from=tools /out/etc/tailscale/syspolicy\.json /etc/tailscale/syspolicy\.json$')
   cmono=$(line_of '^COPY --from=monolith-build /opt/monolith/bin/monolith /usr/local/bin/monolith$')
   start=$(line_of '^COPY start.sh /start.sh$')
   tmpdir=$(line_of '^ENV TMPDIR=/data/tmp$')
   mkd=$(line_of '^RUN mkdir -p /data/tmp')
-  for v in apt1 pgdg claude cb crustup ccargo ccad apppkg shim ctools cenv cmono start tmpdir mkd; do
+  for v in apt1 pgdg claude cb crustup ccargo ccad apppkg shim ctools cenv ctspolicy cmono start tmpdir mkd; do
     [ -n "${!v}" ] || { echo "missing anchor: $v"; false; }
   done
   [ "$apt1" -lt "$pgdg" ]
@@ -223,9 +226,11 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   [ "$ccad" -lt "$apppkg" ]
   [ "$apppkg" -lt "$shim" ]
   [ "$shim" -lt "$ctools" ]
+  [ "$shim" -lt "$ctspolicy" ]
   [ "$shim" -lt "$cmono" ]
   [ "$ctools" -lt "$start" ]
   [ "$cenv" -lt "$start" ]
+  [ "$ctspolicy" -lt "$start" ]
   [ "$cmono" -lt "$start" ]
   [ "$start" -lt "$tmpdir" ]
   [ "$tmpdir" -lt "$mkd" ]
@@ -404,6 +409,27 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   # the floating "stable" channel URL would break the build at every ngrok release
   run grep -E 'ngrok-v3-stable' <<<"$DF_CODE"
   [ "$status" -ne 0 ]
+}
+
+@test "Dockerfile: Tailscale is pinned, checksum-verified, and disables auto-updates via /etc/tailscale/syspolicy.json" {
+  ts_ver=$(env_value TAILSCALE_VERSION)
+  [ -n "$ts_ver" ]
+  tools=$(stage_text tools)
+  grep -qF 'ts_sha="$TAILSCALE_SHA256_AMD64"' <<<"$tools"
+  grep -qF 'ts_sha="$TAILSCALE_SHA256_ARM64"' <<<"$tools"
+  grep -qF 'dl "https://pkgs.tailscale.com/stable/tailscale_${TAILSCALE_VERSION}_${arch}.tgz" tailscale.tgz;' <<<"$tools"
+  grep -qF 'echo "${ts_sha}  tailscale.tgz" | sha256sum -c -;' <<<"$tools"
+  grep -qF 'install -m 0755 tailscale /out/usr/local/bin/tailscale;' <<<"$tools"
+  grep -qF 'install -m 0755 tailscaled /out/usr/local/bin/tailscaled;' <<<"$tools"
+  grep -qF '"InstallUpdates": "never"' <<<"$tools"
+  grep -qF '> /out/etc/tailscale/syspolicy.json;' <<<"$tools"
+  grep -qF 'chmod 0644 /out/etc/tailscale/syspolicy.json;' <<<"$tools"
+  # the checksum runs before the tarball is unpacked
+  [ "$(grep -n 'tailscale.tgz" | sha256sum -c -' <<<"$tools" | cut -d: -f1)" -lt "$(grep -n 'tar -xzf tailscale.tgz' <<<"$tools" | cut -d: -f1)" ]
+  final=$(final_text)
+  grep -qxF 'COPY --from=tools /out/etc/tailscale/syspolicy.json /etc/tailscale/syspolicy.json' <<<"$final"
+  grep -qF "test \"\$(stat -c '%a' /etc/tailscale/syspolicy.json)\" = \"644\"" <<<"$final"
+  grep -qF 'p.InstallUpdates !== "never"' <<<"$final"
 }
 
 @test "Dockerfile: gh is downloaded from its versioned cli/cli release and checksum-verified" {

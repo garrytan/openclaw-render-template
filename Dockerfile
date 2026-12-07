@@ -9,9 +9,9 @@
 #  │ /pg.env       = PG_MAJOR line        │  │ . baked-tools.env → arch case → dl() + sha*sum -c │
 #  │ /cad.env      = CADQUERY/TRIMESH/    │  │  → /out/usr/local/bin/{caddy,tailscale,tailscaled,│
 #  │                 NUMPY_VERSION lines  │  │     bun,bunx→bun,ngrok,gh} ;                      │
-#  │ (each file changes only when its own │  │     /out/etc/baked-tools.env                      │
-#  │  pins change, so downstream caches   │  └─────────────────────────┬─────────────────────────┘
-#  │  survive unrelated pin bumps)        │                            │
+#  │ (each file changes only when its own │  │     /out/etc/baked-tools.env,                     │
+#  │  pins change, so downstream caches   │  │     /out/etc/tailscale/syspolicy.json             │
+#  │  survive unrelated pin bumps)        │  └─────────────────────────┬─────────────────────────┘
 #  └──────┬─────────────────┬───────┬─────┘                            │
 #         │ /monolith.env   │/pg.env│ /cad.env                         │
 #         ▼                 │       ▼                                  │
@@ -59,7 +59,8 @@
 #  │ 4 COPY package.json; npm install            UNCHANGED                           │
 #  │ 5 shims (/usr/bin/{openclaw,alphaclaw,claude,rustc,cargo,cad-python},           │
 #  │    /usr/local/bin/cad-python wrapper, /usr/local/bin/{openclaw,alphaclaw})      │
-#  │ 6 NEW COPY --from=tools bins + /etc/baked-tools.env  ◄──────────────────────────┘
+#  │ 6 NEW COPY --from=tools bins + /etc/baked-tools.env +                           │
+#  │       /etc/tailscale/syspolicy.json                  ◄──────────────────────────┘
 #  │       COPY --from=monolith-build monolith            ◄──────────────────────────┘
 #  │   RUN . /etc/baked-tools.env; every tool --version == pin +                     │
 #  │       rustc host + aarch64 cross-compile ELF smoke + cad-python STEP/STL/       │
@@ -99,7 +100,7 @@ RUN set -eu; \
       *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
     esac; \
     work="$(mktemp -d)"; cd "$work"; \
-    mkdir -p /out/usr/local/bin /out/etc; \
+    mkdir -p /out/usr/local/bin /out/etc /out/etc/tailscale; \
     dl "https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_linux_${arch}.tar.gz" caddy.tgz; \
     echo "${caddy_sha}  caddy.tgz" | sha512sum -c -; \
     tar -xzf caddy.tgz caddy; \
@@ -109,6 +110,8 @@ RUN set -eu; \
     tar -xzf tailscale.tgz --strip-components=1 "tailscale_${TAILSCALE_VERSION}_${arch}/tailscale" "tailscale_${TAILSCALE_VERSION}_${arch}/tailscaled"; \
     install -m 0755 tailscale /out/usr/local/bin/tailscale; \
     install -m 0755 tailscaled /out/usr/local/bin/tailscaled; \
+    printf '{\n  "InstallUpdates": "never"\n}\n' > /out/etc/tailscale/syspolicy.json; \
+    chmod 0644 /out/etc/tailscale/syspolicy.json; \
     dl "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${bun_arch}.zip" bun.zip; \
     echo "${bun_sha}  bun.zip" | sha256sum -c -; \
     unzip -q bun.zip; \
@@ -379,17 +382,25 @@ RUN printf '#!/bin/sh\nexec /app/node_modules/.bin/openclaw "$@"\n' > /usr/bin/o
 
 # Baked static tools land BELOW the npm layers (a tool bump never re-resolves app
 # deps) and ABOVE the script COPYs (a start.sh hotfix never re-downloads tools).
+# /etc/tailscale/syspolicy.json is tailscaled's default Linux device-scope policy
+# file (--syspolicy-file); setting InstallUpdates=never prevents c2n and offline
+# auto-updates from overwriting /usr/local/bin/tailscale* or invoking
+# `systemctl restart tailscaled.service` inside the immutable container, even
+# when persisted state on /data previously enabled auto-updates.
 # The smoke compares every binary against the shipped manifest so a mismatch
 # fails the build. tailscaled is only checked for presence here: it is a daemon
 # and the image must never invoke it (its --version is exercised by the e2e suite).
 COPY --from=tools /out/usr/local/bin/ /usr/local/bin/
 COPY --from=tools /out/etc/baked-tools.env /etc/baked-tools.env
+COPY --from=tools /out/etc/tailscale/syspolicy.json /etc/tailscale/syspolicy.json
 COPY --from=monolith-build /opt/monolith/bin/monolith /usr/local/bin/monolith
 RUN set -eu; \
     . /etc/baked-tools.env; \
     test "$(caddy version | cut -d' ' -f1)" = "v${CADDY_VERSION}"; \
     test "$(tailscale version | head -n1)" = "${TAILSCALE_VERSION}"; \
     test -x /usr/local/bin/tailscaled; \
+    test "$(stat -c '%a' /etc/tailscale/syspolicy.json)" = "644"; \
+    node -e 'const p = JSON.parse(require("node:fs").readFileSync("/etc/tailscale/syspolicy.json", "utf8")); if (p.InstallUpdates !== "never") process.exit(1);'; \
     test "$(bun --version)" = "${BUN_VERSION}"; \
     test "$(bunx --version)" = "${BUN_VERSION}"; \
     test "$(monolith --version)" = "monolith ${MONOLITH_VERSION}"; \

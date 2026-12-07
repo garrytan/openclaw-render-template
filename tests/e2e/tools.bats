@@ -133,6 +133,43 @@ teardown_file() {
   [ "$output" = $'/usr/local/bin/tailscale\n/usr/local/bin/tailscaled' ]
 }
 
+@test "tailscale: /etc/tailscale/syspolicy.json enforces InstallUpdates=never offline" {
+  run offline 'stat -c "%a" /etc/tailscale/syspolicy.json && jq -c . /etc/tailscale/syspolicy.json'
+  [ "$status" -eq 0 ]
+  [ "$output" = $'644\n{"InstallUpdates":"never"}' ]
+  run offline 'set -eu
+    d=$(mktemp -d)
+    ts_pid=""
+    cleanup() {
+      if [ -n "$ts_pid" ]; then
+        kill "$ts_pid" 2>/dev/null || true
+        wait "$ts_pid" 2>/dev/null || true
+      fi
+      rm -rf "$d"
+    }
+    trap cleanup EXIT
+    tailscaled --tun=userspace-networking --statedir="$d/state" --socket="$d/tailscaled.sock" --port=0 >"$d/tailscaled.log" 2>&1 &
+    ts_pid=$!
+    i=0
+    while [ ! -S "$d/tailscaled.sock" ] && [ "$i" -lt 100 ]; do
+      i=$((i + 1))
+      sleep 0.1
+    done
+    test -S "$d/tailscaled.sock"
+    policy_out="$(tailscale --socket="$d/tailscaled.sock" syspolicy list)"
+    echo "$policy_out" | grep -Eq "^InstallUpdates[[:space:]]+JSONFile [(]Device[)][[:space:]]+never[[:space:]]*$"
+    if grep -iE "syspolicy: (invalid|loading)" "$d/tailscaled.log" >&2; then exit 1; fi
+    backend_state="$(tailscale --socket="$d/tailscaled.sock" status --json | jq -r ".BackendState")"
+    test "$backend_state" = "NeedsLogin"
+    tailscale --socket="$d/tailscaled.sock" set --auto-update=true
+    apply="$(tailscale --socket="$d/tailscaled.sock" debug prefs | jq -r ".AutoUpdate.Apply")"
+    test "$apply" = "false"
+    echo "syspolicy-enforced"
+  '
+  [ "$status" -eq 0 ] || { echo "tailscale syspolicy check failed: $output"; false; }
+  [ "$output" = "syspolicy-enforced" ]
+}
+
 @test "bun + bunx: pinned version, relative symlink, executes JavaScript offline" {
   run offline 'bun --version'
   [ "$status" -eq 0 ]
