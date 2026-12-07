@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.71] - 2026-12-07
+
+### Changed
+- AlphaClaw is pinned to v0.10.378 (94cbfa57), upgrading bundled OpenClaw from 2026.12.3 to 2026.12.4 on `node:24-bookworm-slim`. There is no SQLite schema migration from 2026.12.3 (`state: 41`, `agent: 43`, and the 79 bundled plugins are unchanged). The previous pin was v0.10.375 (0c330f76).
+- Brings in AlphaClaw v0.10.376 through v0.10.378:
+  - Updates the pinned OpenClaw runtime from 2026.12.3 to 2026.12.4 (keeping root `express@4.22.3`), adds 2026.12.4 schema fixtures and Doctor compatibility tests, and adds rollback notes (v0.10.376).
+  - Fixes silent Telegram queued-message notices on OpenClaw 2026.12.3+ and adds deterministic Telegram subagent-start acknowledgments (with `ALPHACLAW_SUBAGENT_ACK=off` opt-out and strict named-account bot token resolution) (v0.10.377).
+  - Adds the isolated `bobochang-kid` non-owner agent profile and CLI (`alphaclaw bobochang provision|status|canary`), fail-closed runtime/admin/channel/webhook/topic/browse isolation boundaries, the inert ask-dad note spool, and the release-SHA isolation canary (v0.10.378).
+- Updates `package-lock.json` to match the pinned AlphaClaw v0.10.378 dependency tree (`openclaw@2026.12.4`, root `express@4.22.3`, no `overrides`).
+- Upgrade notes: back up `/data` before upgrading; deployments overriding the bundled OpenClaw package should verify their carry package targets OpenClaw 2026.12.4 before deploying.
+
 ## [2.0.0.70] - 2026-12-07
 
 ### Changed
