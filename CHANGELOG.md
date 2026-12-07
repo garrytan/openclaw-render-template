@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.70] - 2026-12-07
+
+### Changed
+- AlphaClaw is pinned to v0.10.375 (0c330f76), still on OpenClaw 2026.12.3 and `node:24-bookworm-slim`, with no OpenClaw upgrade or data migration from 2.0.0.69.
+- Brings in AlphaClaw v0.10.373 through v0.10.375:
+  - Setup and onboarding now preserve user-configured `plugins.allow` entries instead of overwriting them on gateway init (v0.10.373).
+  - The packaged Docker `systemctl` shim is now scoped to OpenClaw and AlphaClaw gateway units (rejecting unrelated services and unknown/remote flags, and refreshing existing AlphaClaw-owned shims in place on upgrade), watchdog startup captures the cgroup `oom_kill` baseline across all launch and adoption paths to stop false container OOM alerts, and watchdog overseer verdict parsing parses raw CLI JSON before secret redaction while preserving redaction on output (v0.10.375).
+- Updates `package-lock.json` to match the pinned AlphaClaw v0.10.375 dependency tree (OpenClaw 2026.12.3, Express 4.x). The previous pin was v0.10.372 (d77633f1).
+
 ## [2.0.0.69] - 2026-12-06
 
 ### Changed
