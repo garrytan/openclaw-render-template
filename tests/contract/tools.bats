@@ -74,6 +74,7 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   [ "$(grep -cE '^[A-Z0-9_]+_SHA512_' "$ENVF")" -ge 2 ]
   [[ "$(env_value MONOLITH_REV)" =~ ^[0-9a-f]{40}$ ]]
   [[ "$(env_value PG_MAJOR)" =~ ^[0-9]+$ ]]
+  [[ "$(env_value KICAD_MAJOR)" =~ ^[0-9]+$ ]]
 }
 
 @test "baked-tools.env: every key is consumed by the Dockerfile (no dead configuration)" {
@@ -90,8 +91,9 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   grep -qE '^FROM rust:[0-9]+\.[0-9]+\.[0-9]+-slim-bookworm@sha256:[0-9a-f]{64} AS rust-toolchain$' "$DF"
   grep -qxF 'FROM rust-toolchain AS monolith-build' "$DF"
   grep -qxF 'FROM node:24-bookworm-slim AS cad-venv' "$DF"
+  grep -qxF 'FROM node:24-bookworm-slim AS blender' "$DF"
   grep -qxF 'FROM node:24-bookworm-slim' "$DF"
-  [ "$(grep -c '^FROM ' "$DF")" -eq 6 ]
+  [ "$(grep -c '^FROM ' "$DF")" -eq 7 ]
   # Node 24 is the runtime (openclaw 2026.10.6 gates on >=24.22.1 <25 || >=26.12.1;
   # node:24-bookworm-slim resolves to 24.22.1+): no other base sneaks in. The
   # Debian release is pinned in the tag: the floating node:24-slim moving to a
@@ -106,7 +108,9 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   stage_text pins | grep -qF 'COPY baked-tools.env /baked-tools.env'
   stage_text pins | grep -qF "grep '^MONOLITH_' /baked-tools.env > /monolith.env"
   stage_text pins | grep -qF "grep '^PG_MAJOR=' /baked-tools.env > /pg.env"
+  stage_text pins | grep -qF "grep '^KICAD_MAJOR=' /baked-tools.env > /kicad.env"
   stage_text pins | grep -qF "grep -E '^(CADQUERY|TRIMESH|NUMPY)_VERSION=' /baked-tools.env > /cad.env"
+  stage_text pins | grep -qF "grep '^BLENDER_' /baked-tools.env > /blender.env"
   stage_text tools | grep -qF 'COPY baked-tools.env /opt/baked-tools.env'
   stage_text tools | grep -qF '. /opt/baked-tools.env;'
   stage_text tools | grep -qF 'install -m 0644 /opt/baked-tools.env /out/etc/baked-tools.env'
@@ -114,8 +118,12 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   stage_text monolith-build | grep -qF '. /monolith.env;'
   stage_text cad-venv | grep -qF 'COPY --from=pins /cad.env /cad.env'
   stage_text cad-venv | grep -qF '. /cad.env;'
+  stage_text blender | grep -qF 'COPY --from=pins /blender.env /blender.env'
+  stage_text blender | grep -qF '. /blender.env;'
   final_text | grep -qF 'COPY --from=pins /pg.env /opt/pg.env'
   final_text | grep -qF '. /opt/pg.env;'
+  final_text | grep -qF 'COPY --from=pins /kicad.env /opt/kicad.env'
+  final_text | grep -qF '. /opt/kicad.env;'
   final_text | grep -qF '. /etc/baked-tools.env;'
 }
 
@@ -148,7 +156,7 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
       [[ "$line" == "RUN set -eu; "* ]] || { echo "RUN relies on set -e but does not open with it: ${line:0:80}"; false; }
     fi
   done < <(grep '^RUN ' <<<"$joined")
-  [ "$n" -eq 8 ]
+  [ "$n" -eq 9 ]
 }
 
 @test "Dockerfile: the final smoke compares every baked tool against the shipped manifest" {
@@ -171,6 +179,8 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   grep -qF 'CADQUERY_VERSION="$CADQUERY_VERSION"' <<<"$final"
   grep -qF 'TRIMESH_VERSION="$TRIMESH_VERSION"' <<<"$final"
   grep -qF 'NUMPY_VERSION="$NUMPY_VERSION"' <<<"$final"
+  grep -qF 'kicad-cli --version | grep -qE "^${KICAD_MAJOR}\."' <<<"$final"
+  grep -qF 'Blender ${BLENDER_VERSION}' <<<"$final"
 }
 
 @test "Dockerfile: the header diagram names every package the apt/PGDG RUN installs" {
@@ -205,6 +215,8 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   crustup=$(line_of '^COPY --from=rust-toolchain /usr/local/rustup /usr/local/rustup$')
   ccargo=$(line_of '^COPY --from=rust-toolchain /usr/local/cargo /usr/local/cargo$')
   ccad=$(line_of '^COPY --from=cad-venv /usr/local/cad-venv /usr/local/cad-venv$')
+  cblender_opt=$(line_of '^COPY --from=blender /out/opt/ /opt/$')
+  cblender_bin=$(line_of '^COPY --from=blender /out/usr/local/bin/ /usr/local/bin/$')
   apppkg=$(line_of '^COPY package\.json \./$')
   shim=$(line_of '/usr/bin/claude --version')
   ctools=$(line_of '^COPY --from=tools /out/usr/local/bin/ /usr/local/bin/$')
@@ -214,7 +226,7 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   start=$(line_of '^COPY start.sh /start.sh$')
   tmpdir=$(line_of '^ENV TMPDIR=/data/tmp$')
   mkd=$(line_of '^RUN mkdir -p /data/tmp')
-  for v in apt1 pgdg claude cb crustup ccargo ccad apppkg shim ctools cenv ctspolicy cmono start tmpdir mkd; do
+  for v in apt1 pgdg claude cb crustup ccargo ccad cblender_opt cblender_bin apppkg shim ctools cenv ctspolicy cmono start tmpdir mkd; do
     [ -n "${!v}" ] || { echo "missing anchor: $v"; false; }
   done
   [ "$apt1" -lt "$pgdg" ]
@@ -223,7 +235,9 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   [ "$cb" -lt "$crustup" ]
   [ "$crustup" -lt "$ccargo" ]
   [ "$ccargo" -lt "$ccad" ]
-  [ "$ccad" -lt "$apppkg" ]
+  [ "$ccad" -lt "$cblender_opt" ]
+  [ "$cblender_opt" -lt "$cblender_bin" ]
+  [ "$cblender_bin" -lt "$apppkg" ]
   [ "$apppkg" -lt "$shim" ]
   [ "$shim" -lt "$ctools" ]
   [ "$shim" -lt "$ctspolicy" ]
@@ -253,7 +267,7 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
 }
 
 @test "Dockerfile: every curl retries and writes to a file; nothing is piped into a shell" {
-  [ "$(grep -Ec "$CURL_CMD_ERE" <<<"$DF_CODE")" -eq 2 ]
+  [ "$(grep -Ec "$CURL_CMD_ERE" <<<"$DF_CODE")" -eq 3 ]
   while IFS= read -r line; do
     grep -qE -- '--retry [0-9]+' <<<"$line"
     grep -qF -- '--retry-all-errors' <<<"$line"
@@ -627,6 +641,61 @@ PY
   # CAD venv never lives under /data; out-of-scope EDA packages stay out
   run grep -E '/data/cad-venv|cad-venv.*=/data' <<<"$DF_CODE"
   [ "$status" -ne 0 ]
-  run grep -iE '(kicad|ngspice|klayout|gdstk)' <<<"$DF_CODE"
+  run grep -iE '(ngspice|klayout|gdstk)' <<<"$DF_CODE"
   [ "$status" -ne 0 ]
+}
+
+@test "Dockerfile: KiCad 9 (kicad-cli) is installed from bookworm-backports with dbus-x11 (no systemd), pinned by KICAD_MAJOR, and smoked" {
+  kicad_major=$(env_value KICAD_MAJOR)
+  [ -n "$kicad_major" ]
+  final=$(final_text)
+  final_code=$(grep -vE '^[[:space:]]*#' <<<"$final")
+  grep -qF 'https://deb.debian.org/debian ${VERSION_CODENAME}-backports main' <<<"$final_code"
+  grep -qF '"kicad/${VERSION_CODENAME}-backports"' <<<"$final_code"
+  # Never pass -t bookworm-backports (which raises backports pin priority globally and upgrades base packages)
+  run grep -E 'apt-get install[^;]*-t[[:space:]]+[^;]*backports' <<<"$final_code"
+  [ "$status" -ne 0 ]
+  # Never pull recommended/suggested library/3D/doc bundles
+  run grep -E 'kicad-(libraries|footprints|symbols|packages3d|demos|doc)' <<<"$final_code"
+  [ "$status" -ne 0 ]
+  # dbus-x11 avoids systemd/systemd-sysv; build smoke verifies kicad-cli major, ERC/STEP export, and no systemd
+  pkgs=$(grep -oE 'apt-get install -y --no-install-recommends ca-certificates[^;&]*' <<<"$final" | head -1)
+  grep -qw -- 'dbus-x11' <<<"$pkgs"
+  grep -qF 'kicad-cli --version | grep -qE "^${KICAD_MAJOR}\."' <<<"$final_code"
+  grep -qF 'kicad-cli sch erc' <<<"$final_code"
+  grep -qF 'kicad-cli pcb export step' <<<"$final_code"
+  grep -qF 'unexpected systemd installed' <<<"$final_code"
+}
+
+@test "Dockerfile: Blender LTS is SHA-256 verified in a parallel stage, container-scoped at /opt/blender, and smoked with Cycles CPU + OIDN" {
+  b_stage=$(stage_text blender)
+  b_code=$(grep -vE '^[[:space:]]*#' <<<"$b_stage")
+  [ "$(grep -Ec "$CURL_CMD_ERE" <<<"$b_code")" -eq 1 ]
+  grep -qF 'https://download.blender.org/release/Blender${mm}/blender-${BLENDER_VERSION}-linux-x64.tar.xz' <<<"$b_code"
+  grep -qF 'echo "${BLENDER_SHA256_AMD64}  $work/blender.tar.xz" | sha256sum -c -;' <<<"$b_code"
+  grep -qF 'chmod -R go-w /out/opt/blender;' <<<"$b_code"
+  grep -qF 'ln -s /opt/blender/blender /out/usr/local/bin/blender;' <<<"$b_code"
+  grep -qF 'if [ "$arch" = "amd64" ]; then' <<<"$b_code"
+  # GPU-only Cycles kernel prune targets only precompiled GPU blobs, never CPU/OIDN libs
+  grep -qF "scripts/addons_core/cycles/lib" <<<"$b_code"
+  run grep -iE 'rm .*OpenImageDenoise|rm .*/opt/blender/lib' <<<"$b_code"
+  [ "$status" -ne 0 ]
+  # Container-scoped at /opt/blender (never /data) and smoked with Cycles CPU + OIDN in final stage
+  run grep -E '/data/blender' <<<"$DF_CODE"
+  [ "$status" -ne 0 ]
+  final_code=$(final_text | grep -vE '^[[:space:]]*#')
+  grep -qF 'test "$(readlink /usr/local/bin/blender)" = "/opt/blender/blender";' <<<"$final_code"
+  grep -qF 's.render.engine = "CYCLES"' <<<"$final_code"
+  grep -qF 's.cycles.device = "CPU"' <<<"$final_code"
+  grep -qF 's.cycles.use_denoising = True' <<<"$final_code"
+}
+
+@test "Dockerfile: atopile and Blender runtime shared libraries (including libegl1) are explicitly installed and checked at build" {
+  final=$(final_text)
+  libs="libgl1 libglu1-mesa libxrender1 dbus-x11 libegl1 libglib2.0-0 libx11-6 libxi6 libxxf86vm1 libxfixes3 libsm6 libice6 libxext6"
+  pkgs=$(grep -oE 'apt-get install -y --no-install-recommends ca-certificates[^;&]*' <<<"$final" | head -1)
+  for p in $libs; do
+    grep -qw -- "$p" <<<"$pkgs" || { echo "support apt RUN omits $p"; false; }
+  done
+  grep -qF "dpkg-query -W dbus-x11 libegl1 libgl1 libglu1-mesa libglib2.0-0 libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 libxext6;" <<<"$final"
 }

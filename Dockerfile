@@ -1,36 +1,40 @@
 # Image build pipeline (keep this diagram in sync with the stages below; see
 # CLAUDE.md "Baked tools"):
 #
-#  baked-tools.env (repo; the single pin source: versions, checksums, MONOLITH_REV, PG_MAJOR, CAD*)
+#  baked-tools.env (repo; the single pin source: versions, checksums, MONOLITH_REV, PG_MAJOR, KICAD_MAJOR, CAD*, BLENDER*)
 #       │ COPY                                   │ COPY
 #       ▼                                        ▼
 #  ┌─ stage pins (node:24-bookworm-slim) ┐  ┌─ stage tools (node:24-bookworm-slim) ─────────────┐
 #  │ /monolith.env = MONOLITH_* lines     │  │ apt: ca-certificates curl unzip (build-only)      │
 #  │ /pg.env       = PG_MAJOR line        │  │ . baked-tools.env → arch case → dl() + sha*sum -c │
-#  │ /cad.env      = CADQUERY/TRIMESH/    │  │  → /out/usr/local/bin/{caddy,tailscale,tailscaled,│
-#  │                 NUMPY_VERSION lines  │  │     bun,bunx→bun,ngrok,gh} ;                      │
-#  │ (each file changes only when its own │  │     /out/etc/baked-tools.env,                     │
-#  │  pins change, so downstream caches   │  │     /out/etc/tailscale/syspolicy.json             │
-#  │  survive unrelated pin bumps)        │  └─────────────────────────┬─────────────────────────┘
-#  └──────┬─────────────────┬───────┬─────┘                            │
-#         │ /monolith.env   │/pg.env│ /cad.env                         │
-#         ▼                 │       ▼                                  │
+#  │ /kicad.env    = KICAD_MAJOR line     │  │  → /out/usr/local/bin/{caddy,tailscale,tailscaled,│
+#  │ /cad.env      = CADQUERY/TRIMESH/    │  │     bun,bunx→bun,ngrok,gh} ;                      │
+#  │                 NUMPY_VERSION lines  │  │     /out/etc/baked-tools.env,                     │
+#  │ /blender.env  = BLENDER_* lines      │  │     /out/etc/tailscale/syspolicy.json             │
+#  │ (each file changes only when its own │  └─────────────────────────┬─────────────────────────┘
+#  │  pins change, so downstream caches   │                            │
+#  │  survive unrelated pin bumps)        │                            │
+#  └──────┬─────────────┬───────────┬─────┴───────┐                    │
+#         │/monolith.env│/pg,/kicad │ /cad.env    │ /blender.env       │
+#         ▼             │           ▼             ▼                    │
 #  ┌─ stage rust-toolchain (rust:<pinned digest>) ──┐  ┌─ stage cad-venv (node:24-bookworm-slim) ─┐
 #  │ minimal profile + aarch64-unknown-linux-gnu    │  │ apt: python3 python3-venv (build-only)   │
 #  │ /usr/local/{rustup,cargo} (chmod -R go-w)      │  │ pip --only-binary=:all: --require-hashes │
 #  └──────┬─────────────────────────────────────────┘  │   --no-deps -r cad-requirements.txt      │
-#                                                      │   + pip check → /usr/local/cad-venv(go-w)│
-#         │ FROM rust-toolchain                        └──────────────────────────┬───────────────┘
-#         ▼                                                                       │
-#  ┌─ stage monolith-build (FROM rust-toolchain) ────┐                            │
-#  │ apt: perl make ; cargo install --git Y2Z/monolith│                           │
-#  │   --rev $MONOLITH_REV --locked → /opt/monolith  │                            │
-#  └──────┬──────────────────────────────────────────┘                            │
-#         │                 │                                                     │
+#         │ FROM rust-toolchain                        │   + pip check → /usr/local/cad-venv(go-w)│
+#         ▼                                            └──────────────────────────┬───────────────┘
+#  ┌─ stage monolith-build (FROM rust-toolchain) ────┐  ┌─ stage blender (node:24-bookworm-slim) ─┐
+#  │ apt: perl make ; cargo install --git Y2Z/monolith│  │ apt: ca-certificates curl xz-utils      │
+#  │   --rev $MONOLITH_REV --locked → /opt/monolith  │  │ amd64: dl + sha256sum -c → /out/opt/    │
+#  └──────┬──────────────────────────────────────────┘  │   blender (go-w; GPU-only Cycles blobs  │
+#         │                                             │   pruned) + /out/usr/local/bin/blender; │
+#         │                                             │ non-amd64: empty /out (skips cleanly)   │
+#         │                 │                           └─────────────────────────┬───────────────┘
 #  ┌─ final (node:24-bookworm-slim) ─┼─ layer order is load-bearing ──────────────┼──┐
 #  │ 1 apt line (git curl … tmux)                UNCHANGED                        │  │
-#  │ 2 NEW apt/PGDG RUN (reads /pg.env): ca-certificates openssl gpg              │  │
-#  │   jq git-lfs psmisc util-linux; PGDG key fingerprint check;                  │  │
+#  │ 2 NEW apt/PGDG/backports RUN (reads /pg.env, /kicad.env):                    │  │
+#  │   ca-certificates openssl gpg jq git-lfs psmisc util-linux; PGDG key         │  │
+#  │   fingerprint check;                                                         │  │
 #  │   poppler-utils fontconfig fonts-noto-cjk (PDF text/render, CJK fonts);      │  │
 #  │   tesseract-ocr tesseract-ocr-eng (offline English OCR for scanned PDFs);    │  │
 #  │   ffmpeg (ffmpeg, ffprobe: audio and video jobs);                            │  │
@@ -44,19 +48,25 @@
 #  │   (Rust hardware/USB/FFI/bindgen/ONNX native build dependencies);            │  │
 #  │   gcc-aarch64-linux-gnu libc6-dev-arm64-cross (non-arm64 hosts only:         │  │
 #  │   ARM64 cross-compiler and sysroot for aarch64-unknown-linux-gnu);           │  │
-#  │   libgl1 libglu1-mesa libxrender1 (headless GL/X11 libs for cad-venv);       │  │
+#  │   libgl1 libglu1-mesa libxrender1 dbus-x11 libegl1 libglib2.0-0              │  │
+#  │   libx11-6 libxi6 libxxf86vm1 libxfixes3 libsm6 libice6 libxext6             │  │
+#  │   (headless GL/EGL/X11/GLib libs for cad-venv, Blender, and atopile;         │  │
+#  │   dbus-x11 satisfies KiCad's session-bus dep without pulling systemd);       │  │
 #  │   xvfb xauth x11-utils x11-xkb-utils xfonts-utils (a virtual                 │  │
 #  │   X display for the agent's headed browser; every binary                     │  │
 #  │   checked with command -v, xvfb-run smoke);                                  │  │
 #  │   postgresql-client-$PG_MAJOR (client only);                                 │  │
+#  │   kicad/bookworm-backports ($KICAD_MAJOR headless kicad-cli, no libraries/   │  │
+#  │   3D packages/docs);                                                         │  │
 #  │   purge gpg; git lfs install --system; smoke   (ABOVE npm layers:            │  │
-#  │   alphaclaw pin bumps never re-fetch apt or move the PG minor)               │  │
+#  │   alphaclaw pin bumps never re-fetch apt or move the PG/KiCad minor)         │  │
 #  │ 3 npm -g claude-code@pin; npm -g @circleback/cli@pin                         │  │
 #  │ 3b COPY --from=rust-toolchain /usr/local/{rustup,cargo} +                    │  │
 #  │    ENV RUSTUP_HOME/CARGO_HOME/PATH + /etc/profile.d/rust.sh +                │  │
 #  │    /usr/local/cargo/bin/rustc fallback wrapper (non-arm64 aarch64 linker)    │  │
 #  │ 3c COPY --from=cad-venv /usr/local/cad-venv /usr/local/cad-venv  ◄───────────┘  │
-#  │    (3b + 3c sit ABOVE package.json so alphaclaw bumps reuse both layers)        │
+#  │ 3d COPY --from=blender /out/opt/ /opt/ + /out/usr/local/bin/ /usr/local/bin/    │
+#  │    (3b + 3c + 3d sit ABOVE package.json so alphaclaw bumps reuse all three)     │
 #  │ 4 COPY package.json; npm install            UNCHANGED                           │
 #  │ 5 shims (/usr/bin/{openclaw,alphaclaw,claude,rustc,cargo,cad-python},           │
 #  │    /usr/local/bin/cad-python wrapper, /usr/local/bin/{openclaw,alphaclaw})      │
@@ -65,7 +75,8 @@
 #  │       COPY --from=monolith-build monolith            ◄──────────────────────────┘
 #  │   RUN . /etc/baked-tools.env; every tool --version == pin +                     │
 #  │       rustc host + aarch64 cross-compile ELF smoke + cad-python STEP/STL/       │
-#  │       SVG/DXF + trimesh smoke (fails the build)                                 │
+#  │       SVG/DXF + trimesh smoke + kicad-cli ERC/STEP + blender Cycles CPU/OIDN    │
+#  │       PNG render smoke (fails the build)                                        │
 #  │ 7 COPY start.sh, failure-server.js; ENV PATH/TMPDIR…; mkdir /data/tmp;
 #  │   EXPOSE 3000; ENTRYPOINT tini -g; CMD /start.sh   UNCHANGED
 #  └─────────────────────────────────────────────────────────────────────────────────┘
@@ -83,7 +94,9 @@ COPY baked-tools.env /baked-tools.env
 RUN set -eu; \
     grep '^MONOLITH_' /baked-tools.env > /monolith.env; test -s /monolith.env; \
     grep '^PG_MAJOR=' /baked-tools.env > /pg.env; test -s /pg.env; \
-    grep -E '^(CADQUERY|TRIMESH|NUMPY)_VERSION=' /baked-tools.env > /cad.env; test -s /cad.env
+    grep '^KICAD_MAJOR=' /baked-tools.env > /kicad.env; test -s /kicad.env; \
+    grep -E '^(CADQUERY|TRIMESH|NUMPY)_VERSION=' /baked-tools.env > /cad.env; test -s /cad.env; \
+    grep '^BLENDER_' /baked-tools.env > /blender.env; test -s /blender.env
 
 # --- stage tools: download + checksum-verify the static release binaries (build tooling stays here)
 FROM node:24-bookworm-slim AS tools
@@ -173,6 +186,33 @@ RUN set -eu; \
     chmod -R go-w /usr/local/cad-venv; \
     rm -rf /cad.env /cad-requirements.txt
 
+# --- stage blender: parallel download + SHA-256 verification of the official
+# Blender LTS Linux x64 portable release tarball (container-scoped at
+# /opt/blender, never under /data). Upstream publishes no linux-arm64 tarball,
+# so non-amd64 builds leave /out empty and stay green. Only precompiled GPU-only
+# Cycles kernel blobs (CUDA/OptiX/HIP) are pruned; CPU Cycles, OpenImageDenoise
+# (OIDN), and every dynamically linked shared library stay intact.
+FROM node:24-bookworm-slim AS blender
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils && rm -rf /var/lib/apt/lists/*
+COPY --from=pins /blender.env /blender.env
+RUN set -eu; \
+    . /blender.env; \
+    mkdir -p /out/opt /out/usr/local/bin; \
+    arch="$(dpkg --print-architecture)"; \
+    if [ "$arch" = "amd64" ]; then \
+      mm="${BLENDER_VERSION%.*}"; \
+      work="$(mktemp -d)"; \
+      curl -fsSL --retry 5 --retry-all-errors --retry-max-time 300 --connect-timeout 20 -o "$work/blender.tar.xz" "https://download.blender.org/release/Blender${mm}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"; \
+      echo "${BLENDER_SHA256_AMD64}  $work/blender.tar.xz" | sha256sum -c -; \
+      mkdir -p /out/opt/blender; \
+      tar -xJf "$work/blender.tar.xz" --strip-components=1 -C /out/opt/blender; \
+      find "/out/opt/blender/${mm}/scripts/addons_core/cycles/lib" -type f \( -name '*.cubin*' -o -name '*.ptx*' -o -name '*.fatbin*' -o -name '*.hipfb*' \) -delete; \
+      chmod -R go-w /out/opt/blender; \
+      ln -s /opt/blender/blender /out/usr/local/bin/blender; \
+      rm -rf "$work"; \
+    fi; \
+    rm -f /blender.env
+
 # --- final image
 FROM node:24-bookworm-slim
 
@@ -211,8 +251,15 @@ RUN apt-get update && apt-get install -y git curl procps python3 make g++ cron t
 # On non-arm64 hosts, gcc-aarch64-linux-gnu + libc6-dev-arm64-cross provide the
 # ARM64 cross-linker and C sysroot (libc6-dev-arm64-cross is named because
 # --no-install-recommends omits it and linking fails without Scrt1.o/libc.so).
-# libgl1, libglu1-mesa and libxrender1 satisfy the headless OpenCASCADE/VTK shared
-# libraries inside /usr/local/cad-venv.
+# libgl1, libglu1-mesa, libxrender1, libegl1, libglib2.0-0, libx11-6, libxi6,
+# libxxf86vm1, libxfixes3, libxkbcommon0, libsm6, libice6, and libxext6 satisfy
+# headless OpenCASCADE/VTK inside /usr/local/cad-venv, Blender LTS at /opt/blender,
+# and /data-hosted atopile runtime environments. dbus-x11 satisfies KiCad's
+# session-bus dependency so installing kicad/bookworm-backports pulls no systemd.
+# KiCad is installed from Debian's signed bookworm-backports archive because stock
+# bookworm ships KiCad 6.0.11 without kicad-cli; targeting kicad/<codename>-backports
+# upgrades zero base packages and --no-install-recommends omits kicad-libraries,
+# kicad-demos, kicad-packages3d, and kicad-doc-*.
 # The base is node:24-bookworm-slim, not node:24-slim: a move of the floating tag to
 # a newer Debian would rename several of these packages (the t64 transition) and
 # break every deploy build at once.
@@ -221,10 +268,12 @@ RUN apt-get update && apt-get install -y git curl procps python3 make g++ cron t
 # scratch dir lands in the build container's ephemeral temp (no literal path here;
 # the /data disk does not exist at build time).
 COPY --from=pins /pg.env /opt/pg.env
+COPY --from=pins /kicad.env /opt/kicad.env
 RUN set -eu; \
     . /opt/pg.env; \
+    . /opt/kicad.env; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates openssl gpg jq git-lfs psmisc util-linux poppler-utils tesseract-ocr tesseract-ocr-eng fontconfig fonts-noto-cjk ffmpeg zstd unzip zip xz-utils sqlite3 ripgrep imagemagick libatk1.0-0 libatk-bridge2.0-0 libcups2 libxcomposite1 libxdamage1 libatspi2.0-0 libnss3 libnspr4 libgbm1 libxkbcommon0 libxrandr2 libasound2 libpango-1.0-0 libcairo2 pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev libgl1 libglu1-mesa libxrender1 xvfb xauth x11-utils x11-xkb-utils xfonts-utils; \
+    apt-get install -y --no-install-recommends ca-certificates openssl gpg jq git-lfs psmisc util-linux poppler-utils tesseract-ocr tesseract-ocr-eng fontconfig fonts-noto-cjk ffmpeg zstd unzip zip xz-utils sqlite3 ripgrep imagemagick libatk1.0-0 libatk-bridge2.0-0 libcups2 libxcomposite1 libxdamage1 libatspi2.0-0 libnss3 libnspr4 libgbm1 libxkbcommon0 libxrandr2 libasound2 libpango-1.0-0 libcairo2 pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev libgl1 libglu1-mesa libxrender1 dbus-x11 libegl1 libglib2.0-0 libx11-6 libxi6 libxxf86vm1 libxfixes3 libsm6 libice6 libxext6 xvfb xauth x11-utils x11-xkb-utils xfonts-utils; \
     arch="$(dpkg --print-architecture)"; \
     if [ "$arch" != "arm64" ]; then \
       apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross; \
@@ -237,15 +286,18 @@ RUN set -eu; \
     install -D -m 0644 "$scratch/pgdg.asc" /usr/share/keyrings/postgresql-archive-keyring.asc; \
     . /etc/os-release; \
     echo "deb [signed-by=/usr/share/keyrings/postgresql-archive-keyring.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" > /etc/apt/sources.list.d/pgdg.list; \
+    echo "deb https://deb.debian.org/debian ${VERSION_CODENAME}-backports main" > /etc/apt/sources.list.d/bookworm-backports.list; \
     apt-get update; \
-    apt-get install -y --no-install-recommends "postgresql-client-${PG_MAJOR}"; \
+    apt-get install -y --no-install-recommends "postgresql-client-${PG_MAJOR}" "kicad/${VERSION_CODENAME}-backports"; \
     apt-get purge -y --auto-remove gpg; \
-    rm -rf /var/lib/apt/lists/* "$scratch" /opt/pg.env; \
+    rm -rf /var/lib/apt/lists/* "$scratch" /opt/pg.env /opt/kicad.env; \
     git lfs install --system --skip-repo; \
     psql --version | grep -qF "(PostgreSQL) ${PG_MAJOR}."; \
     pg_dump --version | grep -qF "(PostgreSQL) ${PG_MAJOR}."; \
     pg_restore --version | grep -qF "(PostgreSQL) ${PG_MAJOR}."; \
     test -x "/usr/lib/postgresql/${PG_MAJOR}/bin/psql"; \
+    kicad-cli --version | grep -qE "^${KICAD_MAJOR}\."; \
+    if dpkg-query -W -f='${Status}\n' systemd 2>/dev/null | grep -qx 'install ok installed'; then echo "unexpected systemd installed" >&2; exit 1; fi; \
     jq --version; git lfs version; flock --version; fuser -V; openssl version; \
     pdftotext -v; pdfinfo -v; pdftoppm -v; \
     tesseract --version; tesseract --list-langs | grep -qx eng; \
@@ -258,6 +310,7 @@ RUN set -eu; \
     cmake --version; clang --version; \
     libclang_found=0; for f in /usr/lib/llvm-*/lib/libclang.so /usr/lib/*/libclang*.so; do if [ -r "$f" ]; then libclang_found=1; break; fi; done; test "$libclang_found" -eq 1; \
     dpkg-query -W pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev libgl1 libglu1-mesa libxrender1; \
+    dpkg-query -W dbus-x11 libegl1 libgl1 libglu1-mesa libglib2.0-0 libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 libxext6; \
     if [ "$arch" != "arm64" ]; then \
       aarch64-linux-gnu-gcc --version; \
       dpkg-query -W gcc-aarch64-linux-gnu libc6-dev-arm64-cross; \
@@ -363,6 +416,12 @@ RUN set -eu; \
 # package.json so frequent alphaclaw pin bumps never invalidate this layer.
 COPY --from=cad-venv /usr/local/cad-venv /usr/local/cad-venv
 
+# Container-scoped official Blender LTS (amd64 only; empty on non-amd64) with
+# /usr/local/bin/blender -> /opt/blender/blender. Sits above COPY package.json
+# so frequent alphaclaw pin bumps never invalidate this layer.
+COPY --from=blender /out/opt/ /opt/
+COPY --from=blender /out/usr/local/bin/ /usr/local/bin/
+
 WORKDIR /app
 
 COPY package.json ./
@@ -429,6 +488,19 @@ RUN set -eu; \
     node -e 'const b = require("node:fs").readFileSync(process.argv[1]); if (b[0]!==0x7f||b[1]!==0x45||b[2]!==0x4c||b[3]!==0x46||b[4]!==2||b.readUInt16LE(18)!==0xb7) process.exit(1);' "$scratch/arm64-stripped/aarch64-unknown-linux-gnu/debug/arm64app"; \
     test "$(command -v cad-python)" = "/usr/local/bin/cad-python"; \
     env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$scratch/home" CADQUERY_VERSION="$CADQUERY_VERSION" TRIMESH_VERSION="$TRIMESH_VERSION" NUMPY_VERSION="$NUMPY_VERSION" OUT_DIR="$scratch/cad" cad-python -c 'import os, sys, cadquery as cq, trimesh, numpy as np; assert sys.prefix == "/usr/local/cad-venv", sys.prefix; assert cq.__version__ == os.environ["CADQUERY_VERSION"], cq.__version__; assert trimesh.__version__ == os.environ["TRIMESH_VERSION"], trimesh.__version__; assert np.__version__ == os.environ["NUMPY_VERSION"], np.__version__; d = os.environ["OUT_DIR"]; os.makedirs(d, exist_ok=True); wp = cq.Workplane("XY").box(10, 10, 10); outs = {"b.step": "ISO-10303-21", "b.stl": None, "b.svg": "<svg", "b.dxf": "EOF"}; cq.exporters.export(wp, os.path.join(d, "b.step")); cq.exporters.export(wp, os.path.join(d, "b.stl")); cq.exporters.export(wp, os.path.join(d, "b.svg")); cq.exporters.export(wp.section(), os.path.join(d, "b.dxf")); assert all(os.path.getsize(os.path.join(d, k)) > 0 and (tok is None or tok in open(os.path.join(d, k), encoding="utf-8", errors="replace").read()) for k, tok in outs.items()); m = trimesh.load(os.path.join(d, "b.stl")); assert m.is_watertight and abs(m.volume - 1000.0) < 1e-3, (m.is_watertight, m.volume)'; \
+    kicad-cli --version | grep -qE "^${KICAD_MAJOR}\."; \
+    printf '(kicad_sch (version 20231120) (generator "smoke") (uuid "00000000-0000-0000-0000-000000000001") (paper "A4"))\n' > "$scratch/s.kicad_sch"; \
+    kicad-cli sch erc --output "$scratch/erc.rpt" "$scratch/s.kicad_sch"; \
+    test -s "$scratch/erc.rpt"; \
+    printf '(kicad_pcb (version 20240108) (generator "smoke") (general (thickness 1.6)) (paper "A4") (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user)) (setup (pad_to_mask_clearance 0)) (net 0 "") (gr_rect (start 0 0) (end 20 10) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-000000000002")))\n' > "$scratch/b.kicad_pcb"; \
+    kicad-cli pcb export step --output "$scratch/board.step" "$scratch/b.kicad_pcb"; \
+    grep -qF 'ISO-10303-21' "$scratch/board.step"; \
+    if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
+      test "$(readlink /usr/local/bin/blender)" = "/opt/blender/blender"; \
+      blender --background --version | head -n1 | grep -qF "Blender ${BLENDER_VERSION}"; \
+      OUT_PNG="$scratch/cycles.png" blender --background --factory-startup --python-expr 'import bpy, os; s = bpy.context.scene; s.render.engine = "CYCLES"; s.cycles.device = "CPU"; s.cycles.samples = 2; s.cycles.use_denoising = True; s.render.resolution_x = 64; s.render.resolution_y = 64; s.render.image_settings.file_format = "PNG"; s.render.filepath = os.environ["OUT_PNG"]; bpy.ops.render.render(write_still=True)'; \
+      node -e 'const b = require("node:fs").readFileSync(process.argv[1]); if (b.length < 100 || b[0]!==0x89 || b[1]!==0x50 || b[2]!==0x4e || b[3]!==0x47) process.exit(1);' "$scratch/cycles.png"; \
+    fi; \
     rm -rf "$scratch" /usr/local/cargo/.global-cache /usr/local/cargo/.package-cache /usr/local/cargo/.package-cache-mutate; \
     test "$(ls -A /usr/local/cargo | LC_ALL=C sort)" = "$cargo_before"
 
