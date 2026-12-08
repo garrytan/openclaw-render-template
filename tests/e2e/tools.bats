@@ -59,7 +59,7 @@ setup_file() {
   # shellcheck disable=SC1091
   . "$REPO/baked-tools.env"
   set +a
-  for k in CADDY_VERSION TAILSCALE_VERSION BUN_VERSION MONOLITH_VERSION NGROK_VERSION GH_VERSION RUST_VERSION PG_MAJOR; do
+  for k in CADDY_VERSION TAILSCALE_VERSION BUN_VERSION MONOLITH_VERSION NGROK_VERSION GH_VERSION RUST_VERSION PG_MAJOR KICAD_MAJOR BLENDER_VERSION; do
     [ -n "${!k}" ] || { echo "baked-tools.env is missing $k" >&2; return 1; }
   done
   ARCH="$(docker run --rm "$IMAGE" dpkg --print-architecture)"
@@ -579,7 +579,7 @@ EOF
   [ "$status" -eq 0 ]
   [ -z "$output" ] || { echo "$output"; false; }
 
-  run offline 'for b in kicad-cli ngspice klayout; do command -v "$b" >/dev/null && echo "unexpected $b"; done; true'
+  run offline 'for b in ngspice klayout; do command -v "$b" >/dev/null && echo "unexpected $b"; done; true'
   [ "$status" -eq 0 ]
   [ -z "$output" ] || { echo "$output"; false; }
 
@@ -803,12 +803,160 @@ finally:
     [ "$status" -ne 0 ]
   done
   for f in /root/.gnupg /etc/systemd/system/tailscaled.service /lib/systemd/system/tailscaled.service \
-           /etc/default/tailscaled /etc/caddy /var/lib/tailscale /opt/pg.env /opt/baked-tools.env /cad.env /out; do
+           /etc/default/tailscaled /etc/caddy /var/lib/tailscale /opt/pg.env /opt/kicad.env /opt/baked-tools.env /cad.env /blender.env /out; do
     run offline "test -e $f"
     [ "$status" -ne 0 ]
   done
   run offline "dpkg -s python3-venv"
   [ "$status" -ne 0 ]
+  run offline "dpkg -s systemd"
+  [ "$status" -ne 0 ]
+}
+
+@test "kicad-cli: pinned major from bookworm-backports, runs headless ERC/DRC/BOM/Gerber/STEP/GLB offline with clean ldd" {
+  run offline 'command -v kicad-cli'
+  [ "$status" -eq 0 ]
+  [ "$output" = "/usr/bin/kicad-cli" ]
+
+  run offline 'kicad-cli --version'
+  [ "$status" -eq 0 ]
+  grep -qE "^${KICAD_MAJOR}\." <<<"$output"
+
+  # Heavy optional library/3D/doc packages and systemd must stay out
+  for p in kicad-libraries kicad-footprints kicad-symbols kicad-packages3d kicad-demos systemd systemd-sysv; do
+    run offline "dpkg -s $p"
+    [ "$status" -ne 0 ]
+  done
+
+  # Zero unresolved shared libraries on kicad-cli and kiface modules
+  run offline 'for f in /usr/bin/kicad-cli /usr/bin/_*.kiface; do [ -f "$f" ] || continue; ldd "$f" 2>&1 | sed "s|^|$f: |"; done'
+  [ "$status" -eq 0 ]
+  run grep 'not found' <<<"$output"
+  [ "$status" -ne 0 ] || { echo "kicad unresolved libs: $output"; false; }
+
+  # Real offline headless ERC, BOM, DRC, Gerber, STEP, and GLB exports
+  run offline 'set -eu
+    d="$(mktemp -d)"
+    cat > "$d/test.kicad_sch" <<"EOF"
+(kicad_sch
+  (version 20231120)
+  (generator "e2e")
+  (uuid "00000000-0000-0000-0000-000000000001")
+  (paper "A4")
+)
+EOF
+    cat > "$d/test.kicad_pcb" <<"EOF"
+(kicad_pcb
+  (version 20240108)
+  (generator "e2e")
+  (general (thickness 1.6))
+  (paper "A4")
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (gr_rect (start 0 0) (end 20 10) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-000000000002"))
+)
+EOF
+    kicad-cli sch erc --output "$d/erc.rpt" "$d/test.kicad_sch"
+    kicad-cli sch export bom --output "$d/bom.csv" "$d/test.kicad_sch"
+    kicad-cli pcb drc --output "$d/drc.rpt" "$d/test.kicad_pcb"
+    mkdir -p "$d/gerbers"
+    kicad-cli pcb export gerbers --output "$d/gerbers" "$d/test.kicad_pcb"
+    kicad-cli pcb export step --output "$d/board.step" "$d/test.kicad_pcb"
+    kicad-cli pcb export glb --output "$d/board.glb" "$d/test.kicad_pcb"
+    test -s "$d/erc.rpt" && test -s "$d/bom.csv" && test -s "$d/drc.rpt"
+    test -s "$d/board.step" && grep -qF "ISO-10303-21" "$d/board.step"
+    test -s "$d/board.glb"
+    test "$(find "$d/gerbers" -type f | wc -l)" -ge 3
+    echo "kicad-offline-ok"
+  '
+  [ "$status" -eq 0 ] || { echo "kicad-cli offline smoke failed: $output"; false; }
+  [ "$output" = "kicad-offline-ok" ] || grep -q 'kicad-offline-ok' <<<"$output"
+}
+
+@test "blender: pinned LTS on amd64, container-scoped at /opt/blender, clean ldd, headless Cycles CPU + OIDN render offline" {
+  if [ "$ARCH" != "amd64" ]; then
+    run offline 'test ! -e /opt/blender && test ! -e /usr/local/bin/blender'
+    [ "$status" -eq 0 ]
+    return 0
+  fi
+
+  run offline 'command -v blender && readlink /usr/local/bin/blender'
+  [ "$status" -eq 0 ]
+  [ "$output" = $'/usr/local/bin/blender\n/opt/blender/blender' ]
+
+  run offline 'blender --background --version | head -n1'
+  [ "$status" -eq 0 ]
+  grep -qF "Blender ${BLENDER_VERSION}" <<<"$output"
+
+  # Container-scoped, root-owned, zero group/world-writable paths, GPU-only Cycles blobs pruned
+  run offline 'test -d /opt/blender && ! test -e /data/blender && test "$(stat -c %u:%g /opt/blender)" = "0:0" && find /opt/blender ! -type l -perm /022 -print'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "group/world-writable paths under /opt/blender: $output"; false; }
+
+  run offline "find /opt/blender/${BLENDER_VERSION%.*}/scripts/addons_core/cycles/lib -type f \( -name '*.cubin*' -o -name '*.ptx*' -o -name '*.fatbin*' -o -name '*.hipfb*' \) -print"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "unexpected GPU-only Cycles blobs remained: $output"; false; }
+
+  # Zero unresolved shared libraries on /opt/blender/blender
+  run offline 'ldd /opt/blender/blender 2>&1'
+  [ "$status" -eq 0 ]
+  run grep 'not found' <<<"$output"
+  [ "$status" -ne 0 ] || { echo "blender unresolved libs: $output"; false; }
+
+  # Real offline headless Cycles CPU + OIDN PNG render smoke (importing an STL exported by cad-python)
+  run offline 'set -eu
+    d="$(mktemp -d)"
+    OUT_STL="$d/cube.stl" cad-python - <<"PY"
+import os, cadquery as cq
+cq.exporters.export(cq.Workplane("XY").box(10, 10, 10), os.environ["OUT_STL"])
+PY
+    cat > "$d/render.py" <<"PY"
+import bpy, os, sys
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.wm.stl_import(filepath=sys.argv[-2])
+cam = bpy.data.objects.new("Cam", bpy.data.cameras.new("Cam"))
+bpy.context.collection.objects.link(cam)
+cam.location = (25, -25, 20)
+cam.rotation_euler = (1.0, 0.0, 0.78)
+bpy.context.scene.camera = cam
+light = bpy.data.objects.new("Sun", bpy.data.lights.new("Sun", type="SUN"))
+bpy.context.collection.objects.link(light)
+s = bpy.context.scene
+s.render.engine = "CYCLES"
+s.cycles.device = "CPU"
+s.cycles.samples = 4
+s.cycles.use_denoising = True
+s.render.resolution_x = 96
+s.render.resolution_y = 96
+s.render.image_settings.file_format = "PNG"
+s.render.filepath = sys.argv[-1]
+bpy.ops.render.render(write_still=True)
+assert len(bpy.data.meshes) >= 1
+with open(sys.argv[-1], "rb") as f:
+    sig = f.read(8)
+assert sig == b"\x89PNG\r\n\x1a\n" and os.path.getsize(sys.argv[-1]) > 100
+print("blender-cycles-ok")
+PY
+    blender --background --factory-startup --python "$d/render.py" -- "$d/cube.stl" "$d/out.png"
+  '
+  [ "$status" -eq 0 ] || { echo "blender Cycles CPU render smoke failed: $output"; false; }
+  grep -q 'blender-cycles-ok' <<<"$output"
+}
+
+@test "hardware runtime shared libraries (atopile + Blender): libegl1 and GL/X11/GLib packages are installed and resolve offline" {
+  run offline 'for p in dbus-x11 libegl1 libgl1 libglu1-mesa libglib2.0-0 libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 libxext6; do dpkg -s "$p" 2>/dev/null | grep -qx "Status: install ok installed" || echo "missing $p"; done'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "$output"; false; }
+  run offline 'for p in dbus-x11 libegl1 libgl1 libglu1-mesa libglib2.0-0 libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 libxext6; do dpkg -L "$p" | grep -E "[.]so([.][0-9]+)*$" | while read -r f; do [ -f "$f" ] && [ ! -L "$f" ] && ldd "$f" 2>&1 | sed "s|^|$f: |"; done; done; true'
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '=>' <<<"$output")" -gt 0 ] || { echo "no libraries checked: $output"; false; }
+  run grep 'not found' <<<"$output"
+  [ "$status" -ne 0 ] || { echo "unresolved hardware runtime libs: $output"; false; }
 }
 
 # --- architecture + shared libraries -------------------------------------------------
@@ -826,7 +974,7 @@ finally:
              /usr/bin/git-lfs /usr/bin/jq /usr/bin/ffmpeg /usr/bin/ffprobe /usr/bin/zstd /usr/bin/unzip \
              /usr/bin/zip /usr/bin/xz /usr/bin/sqlite3 /usr/bin/rg /usr/bin/convert /usr/local/bin/ngrok /usr/local/bin/gh \
              /usr/bin/Xvfb /usr/bin/xauth /usr/bin/xdpyinfo /usr/bin/xkbcomp /usr/bin/mkfontscale \
-             /usr/bin/pdftoppm /usr/bin/tesseract /usr/bin/pkg-config /usr/bin/cmake /usr/bin/clang; do
+             /usr/bin/pdftoppm /usr/bin/tesseract /usr/bin/pkg-config /usr/bin/cmake /usr/bin/clang /usr/bin/kicad-cli; do
     run offline "test -x $bin"
     [ "$status" -eq 0 ] || { echo "$bin is missing or not executable"; false; }
     run offline "ldd $bin 2>&1; true"
@@ -876,6 +1024,24 @@ finally:
   # from the RUN text on ANY failure of that step).
   grep -qF 'caddy.tgz: FAILED' <<<"$output"
   run grep -q 'curl: (' <<<"$output"                 # …and not a download error in disguise
+  [ "$status" -ne 0 ]
+}
+
+@test "checksum gate: a corrupted BLENDER_SHA256_AMD64 fails docker build --target blender" {
+  [ "$ARCH" = "amd64" ] || skip "Blender portable tarball is amd64-only"
+  ctx="$BATS_TEST_TMPDIR/blender-gate-ctx"
+  mkdir -p "$ctx"
+  cp "$REPO/Dockerfile" "$REPO/.dockerignore" "$ctx/"
+  sed -E \
+    -e 's/^(BLENDER_SHA256_AMD64=[0-9a-f]{63})0$/\1__Z__/' \
+    -e 's/^(BLENDER_SHA256_AMD64=[0-9a-f]{63})[1-9a-f]$/\10/' \
+    -e 's/__Z__$/1/' "$REPO/baked-tools.env" >"$ctx/baked-tools.env"
+  run cmp -s "$REPO/baked-tools.env" "$ctx/baked-tools.env"
+  [ "$status" -ne 0 ]
+  run docker build --progress=plain --target blender -t "$GATE_TAG" "$ctx"
+  [ "$status" -ne 0 ]
+  grep -qF 'blender.tar.xz: FAILED' <<<"$output"
+  run grep -q 'curl: (' <<<"$output"
   [ "$status" -ne 0 ]
 }
 
@@ -931,7 +1097,7 @@ finally:
   run docker exec "$C_BOOT" sh -c 'cat /etc/crontab /etc/cron.d/* 2>/dev/null; crontab -l 2>/dev/null; true'
   [ "$status" -eq 0 ]
   CRON="$output"
-  run grep -Ew 'caddy|tailscale|tailscaled|monolith|bun|bunx|psql|pg_dump|pg_restore|ngrok|Xvfb|xvfb-run|rustc|cargo|rustup|cad-python' <<<"$CRON"
+  run grep -Ew 'caddy|tailscale|tailscaled|monolith|bun|bunx|psql|pg_dump|pg_restore|ngrok|Xvfb|xvfb-run|rustc|cargo|rustup|cad-python|kicad-cli|blender' <<<"$CRON"
   [ "$status" -ne 0 ]
 }
 

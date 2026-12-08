@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.73] - 2026-12-08
+
+### Added
+- Bakes KiCad 9 CLI (`kicad-cli` from Debian `bookworm-backports` via `dbus-x11` + `kicad/bookworm-backports --no-install-recommends`, pinned by `KICAD_MAJOR=9` in `baked-tools.env`) so headless schematic ERC, BOM, PCB DRC, Gerber, 3D STEP, and GLB exports survive container redeploys without upgrading base packages, pulling `systemd`, or adding heavy footprint/3D/doc bundles (leaving `ngspice`, `klayout`, and `gdstk` absent).
+- Bakes official Blender `5.2.5 LTS` (`linux-x64` release tarball, SHA-256 verified in a parallel `blender` build stage and container-scoped at `/opt/blender` via `/usr/local/bin/blender`, with precompiled GPU-only Cycles kernel blobs pruned while keeping CPU Cycles and OpenImageDenoise intact; non-`amd64` builds skip cleanly) so headless Cycles CPU 3D renders survive redeploys.
+- Explicitly installs and build-verifies `libegl1` alongside the GL/X11/GLib shared libraries (`dbus-x11`, `libgl1`, `libglu1-mesa`, `libglib2.0-0`, `libx11-6`, `libxi6`, `libxxf86vm1`, `libxfixes3`, `libxrender1`, `libxkbcommon0`, `libsm6`, `libice6`, `libxext6`) so Blender and `/data`-hosted `atopile` environments keep resolving shared libraries across container rebuilds.
+- Adds contract and offline Docker E2E tests covering `kicad-cli` ERC/DRC/BOM/Gerber/STEP/GLB exports, Blender `5.2.5 LTS` Cycles CPU + OpenImageDenoise PNG rendering (from a `cad-python` STL), `BLENDER_SHA256_AMD64` checksum-gate failure, and shared-library `ldd` resolution (`+608.28 MB` compressed OCI delta on `amd64`, `1.932 GB -> 2.541 GB`).
+
 ## [2.0.0.72] - 2026-12-08
 
 ### Added
