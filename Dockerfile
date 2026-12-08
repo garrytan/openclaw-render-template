@@ -31,7 +31,8 @@
 #  │ 1 apt line (git curl … tmux)                UNCHANGED                        │  │
 #  │ 2 NEW apt/PGDG RUN (reads /pg.env): ca-certificates openssl gpg              │  │
 #  │   jq git-lfs psmisc util-linux; PGDG key fingerprint check;                  │  │
-#  │   poppler-utils fontconfig fonts-noto-cjk (PDF text, CJK fonts);             │  │
+#  │   poppler-utils fontconfig fonts-noto-cjk (PDF text/render, CJK fonts);      │  │
+#  │   tesseract-ocr tesseract-ocr-eng (offline English OCR for scanned PDFs);    │  │
 #  │   ffmpeg (ffmpeg, ffprobe: audio and video jobs);                            │  │
 #  │   zstd unzip zip xz-utils sqlite3 ripgrep imagemagick (archive,              │  │
 #  │   search, database and image tools for the agent);                           │  │
@@ -186,9 +187,12 @@ RUN apt-get update && apt-get install -y git curl procps python3 make g++ cron t
 # must not re-fetch apt indexes or move the PostgreSQL minor; editing this RUN is
 # rare and costs a rebuild of the pinned claude-code layer and the bounded app
 # `npm install` (the same trade-off the apt line above already accepts).
-# poppler-utils (pdftotext, pdfinfo) and fonts-noto-cjk (with fontconfig for
-# fc-list/fc-cache) were runtime installs in the agent's daily doctor, so every
+# poppler-utils (pdftotext, pdfinfo, pdftoppm) and fonts-noto-cjk (with fontconfig
+# for fc-list/fc-cache) were runtime installs in the agent's daily doctor, so every
 # redeploy dropped them until the doctor ran again; the PDF archive jobs need them.
+# tesseract-ocr and tesseract-ocr-eng provide offline English OCR for scanned or
+# image-based PDFs alongside pdftoppm, keeping the container lean without adding a
+# heavy Python PDF-OCR stack. The smoke checks tesseract --version and eng support.
 # ffmpeg (with ffprobe) was a hand install too: every redeploy dropped it, and the
 # agent's audio and video jobs failed until someone reinstalled it. The smoke encodes
 # one second of tone to MP3 and probes it back, so a broken ffmpeg fails the build.
@@ -220,7 +224,7 @@ COPY --from=pins /pg.env /opt/pg.env
 RUN set -eu; \
     . /opt/pg.env; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates openssl gpg jq git-lfs psmisc util-linux poppler-utils fontconfig fonts-noto-cjk ffmpeg zstd unzip zip xz-utils sqlite3 ripgrep imagemagick libatk1.0-0 libatk-bridge2.0-0 libcups2 libxcomposite1 libxdamage1 libatspi2.0-0 libnss3 libnspr4 libgbm1 libxkbcommon0 libxrandr2 libasound2 libpango-1.0-0 libcairo2 pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev libgl1 libglu1-mesa libxrender1 xvfb xauth x11-utils x11-xkb-utils xfonts-utils; \
+    apt-get install -y --no-install-recommends ca-certificates openssl gpg jq git-lfs psmisc util-linux poppler-utils tesseract-ocr tesseract-ocr-eng fontconfig fonts-noto-cjk ffmpeg zstd unzip zip xz-utils sqlite3 ripgrep imagemagick libatk1.0-0 libatk-bridge2.0-0 libcups2 libxcomposite1 libxdamage1 libatspi2.0-0 libnss3 libnspr4 libgbm1 libxkbcommon0 libxrandr2 libasound2 libpango-1.0-0 libcairo2 pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev libgl1 libglu1-mesa libxrender1 xvfb xauth x11-utils x11-xkb-utils xfonts-utils; \
     arch="$(dpkg --print-architecture)"; \
     if [ "$arch" != "arm64" ]; then \
       apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross; \
@@ -243,7 +247,8 @@ RUN set -eu; \
     pg_restore --version | grep -qF "(PostgreSQL) ${PG_MAJOR}."; \
     test -x "/usr/lib/postgresql/${PG_MAJOR}/bin/psql"; \
     jq --version; git lfs version; flock --version; fuser -V; openssl version; \
-    pdftotext -v; pdfinfo -v; \
+    pdftotext -v; pdfinfo -v; pdftoppm -v; \
+    tesseract --version; tesseract --list-langs | grep -qx eng; \
     ffmpeg -hide_banner -version; ffprobe -hide_banner -version; \
     ffmpeg -hide_banner -loglevel error -f lavfi -i sine=frequency=440:duration=1 -c:a libmp3lame -f mp3 - | ffprobe -v error -show_entries stream=codec_name -of csv=p=0 - | grep -qx mp3; \
     fc-list :lang=ja family | grep -qF "Noto Sans CJK JP"; \

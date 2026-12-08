@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.72] - 2026-12-08
+
+### Added
+- Bakes `tesseract-ocr` (5.3.0) and `tesseract-ocr-eng` (English traineddata) from Debian bookworm apt (`--no-install-recommends`, alongside the existing `poppler-utils` `pdftotext`/`pdfinfo`/`pdftoppm` utilities) so offline OCR for scanned and image-based PDFs survives container redeploys without pulling in a heavier Python PDF-OCR stack (+7.36 MB apt download / +23.5 MB unpacked disk delta on amd64). Build and offline E2E smoke tests verify `pdftoppm -v`, `tesseract --version`, `tesseract --list-langs` containing `eng`, shared library resolution, and offline English OCR on a rendered image.
+
+### Changed
+- AlphaClaw is pinned to v0.10.380 (41191b9e), staying on OpenClaw 2026.12.4 and `node:24-bookworm-slim` with no SQLite schema migration from 2.0.0.71. The previous pin was v0.10.378 (94cbfa57).
+- Brings in AlphaClaw v0.10.379 through v0.10.380:
+  - Updates deployed bootstrap prompt rules and the `alphaclaw-admin` cron skill reference to detach long-lived command-payload cron workers with `setsid` and a `flock -n` singleton guard and to forbid unlaunched follow-up promises in final replies (v0.10.379).
+  - Adds an optional box-local GBrain usage-ledger backend (`local`, `dual`, and `gbrain` deployment-only modes), a crash-safe bounded JSONL spool with rewind-safe SQLite cursors, a versioned canonical pricing contract, and sidecar path guards on `usage.sqlite*` and `usage-spool/` in `relay-guard` and `/api/browse` (v0.10.380).
+- Updates `package-lock.json` to match the pinned AlphaClaw v0.10.380 dependency tree (`openclaw@2026.12.4`, root `express@4.22.3`, no `overrides`).
+
 ## [2.0.0.71] - 2026-12-07
 
 ### Changed

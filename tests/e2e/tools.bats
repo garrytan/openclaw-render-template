@@ -730,6 +730,21 @@ finally:
   grep -qF 'Noto Sans CJK JP' <<<"$output"
 }
 
+@test "OCR tools: pdftoppm and tesseract with English traineddata work offline" {
+  run offline 'pdftoppm -v 2>&1'
+  [ "$status" -eq 0 ]
+  grep -q 'pdftoppm version' <<<"$output"
+  run offline 'tesseract --version 2>&1'
+  [ "$status" -eq 0 ]
+  grep -q '^tesseract ' <<<"$output"
+  run offline 'tesseract --list-langs 2>&1'
+  [ "$status" -eq 0 ]
+  grep -qx 'eng' <<<"$output"
+  run offline 'set -e; d=$(mktemp -d); font=$(fc-match -f "%{file}" sans); convert -size 260x80 xc:white -font "$font" -pointsize 44 -fill black -gravity center -annotate +0+0 "HELLO" "$d/ocr.png"; tesseract "$d/ocr.png" stdout -l eng --psm 7 2>/dev/null | tr -d "[:space:]"'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "HELLO" ] || { echo "unexpected OCR output: $output"; false; }
+}
+
 @test "ffmpeg and ffprobe encode and probe audio offline" {
   run offline 'ffmpeg -hide_banner -version | head -1; ffprobe -hide_banner -version | head -1'
   [ "$status" -eq 0 ]
@@ -811,7 +826,7 @@ finally:
              /usr/bin/git-lfs /usr/bin/jq /usr/bin/ffmpeg /usr/bin/ffprobe /usr/bin/zstd /usr/bin/unzip \
              /usr/bin/zip /usr/bin/xz /usr/bin/sqlite3 /usr/bin/rg /usr/bin/convert /usr/local/bin/ngrok /usr/local/bin/gh \
              /usr/bin/Xvfb /usr/bin/xauth /usr/bin/xdpyinfo /usr/bin/xkbcomp /usr/bin/mkfontscale \
-             /usr/bin/pkg-config /usr/bin/cmake /usr/bin/clang; do
+             /usr/bin/pdftoppm /usr/bin/tesseract /usr/bin/pkg-config /usr/bin/cmake /usr/bin/clang; do
     run offline "test -x $bin"
     [ "$status" -eq 0 ] || { echo "$bin is missing or not executable"; false; }
     run offline "ldd $bin 2>&1; true"

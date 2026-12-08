@@ -367,6 +367,17 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   cmp -s "$REPO/AGENTS.md" "$REPO/CLAUDE.md"
 }
 
+@test "Dockerfile: tesseract-ocr and tesseract-ocr-eng are baked with poppler-utils and smoked at build" {
+  final=$(final_text)
+  pkgs=$(grep -oE 'apt-get install -y --no-install-recommends ca-certificates[^;&]*' <<<"$final" | head -1)
+  for p in poppler-utils tesseract-ocr tesseract-ocr-eng; do
+    grep -qw -- "$p" <<<"$pkgs" || { echo "support apt RUN omits $p"; false; }
+  done
+  grep -qF 'pdftotext -v; pdfinfo -v; pdftoppm -v; \' <<<"$final"
+  grep -qF 'tesseract --version; tesseract --list-langs | grep -qx eng; \' <<<"$final"
+  [ "$(line_of 'poppler-utils tesseract-ocr tesseract-ocr-eng ')" -lt "$(line_of '^RUN npm install -g @anthropic-ai/claude-code@')" ]
+}
+
 @test "Dockerfile: ffmpeg is baked in the support apt RUN and smoked at build" {
   # Wintermute's audio and video jobs shell out to ffmpeg/ffprobe; a hand install
   # vanished on every redeploy (2026-11-09: the outdoor audio pull failed for hours).
