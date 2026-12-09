@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.75] - 2026-12-09
+
+### Changed
+- AlphaClaw is pinned to v0.10.389 (d16d3295), staying on OpenClaw 2026.12.4 and `node:24-bookworm-slim` with no SQLite schema migration from 2.0.0.74. The previous pin was v0.10.383 (21aaf4bd).
+- Brings in AlphaClaw v0.10.384 through v0.10.389:
+  - Rewrites the root `README.md` into a concise quickstart and moves full operator handbooks into linked pages under `docs/` (v0.10.384).
+  - Upgrades root `tar` from `7.5.22` to `8.0.5` (CVE-2026-140252) with streamed 64 KiB SHA-256 verification and a streaming `tar@8` child worker keeping peak memory low on full OpenClaw archives (v0.10.385).
+  - Adds the read-only `GET /api/gateway/activity` active-run summary endpoint so operators and pre-restart checks can see live active turns without exposing chat content or identifiers (v0.10.386).
+  - Adds the reusable `scripts/dev/rehearse-openclaw-pin.mjs` preflight rehearsal script for deterministic OpenClaw pin-upgrade and rollback checks (v0.10.387).
+  - Fixes WhatsApp "Generate QR" in the Setup UI to render a real scannable QR code via direct OpenClaw gateway `web.login.start` / `web.login.wait` RPC calls with restart auto-wait and explicit one-time re-link confirmation (v0.10.388).
+  - Replaces the generic Add channel spinner with a live 5-step server-driven progress dialog and stops a managed gateway 8 s (instead of 180 s) after it closes its listener and logs a full process restart (v0.10.389).
+- Updates `package-lock.json` to match the pinned AlphaClaw v0.10.389 dependency tree (`openclaw@2026.12.4`, root `express@4.22.3`, `tar@8.0.5`, no `overrides`).
+
 ## [2.0.0.74] - 2026-12-09
 
 ### Changed
