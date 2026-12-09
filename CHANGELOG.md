@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.74] - 2026-12-09
+
+### Changed
+- AlphaClaw is pinned to v0.10.383 (21aaf4bd), staying on OpenClaw 2026.12.4 and `node:24-bookworm-slim` with no SQLite schema migration from 2.0.0.73. The previous pin was v0.10.380 (41191b9e).
+- Brings in AlphaClaw v0.10.381 through v0.10.383:
+  - Adds the host-local read-only `alphaclaw transcript-delta` CLI command for incremental redacted OpenClaw transcript and trajectory archiving over `node:sqlite`, plus trace-state and echo-key guards in `relay-guard`, `/api/browse`, `git-sync`, and gateway env policy (v0.10.381).
+  - Preserves a verified `openclaw.json.pre-<version>` snapshot before bin-phase pinned `@openclaw/codex` package commands run and holds config-mutating startup steps if snapshot verification fails (v0.10.382).
+  - Hardens `ghome/` key and SQLite boundaries in `/api/browse` and `relay-guard`, switches webhook request history to metadata-only logging (scrubbing legacy bodies on boot), unconditionally scrubs systemd hints and `OPENCLAW_SERVICE_MANAGED_ENV_KEYS`, fails closed on blocked plugin hooks and degraded required plugins, and enforces `0600` permissions on `relaycast.db` and `usage.db` (v0.10.383).
+- Updates `package-lock.json` to match the pinned AlphaClaw v0.10.383 dependency tree (`openclaw@2026.12.4`, root `express@4.22.3`, no `overrides`).
+
 ## [2.0.0.73] - 2026-12-08
 
 ### Added
