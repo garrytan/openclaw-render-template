@@ -1081,14 +1081,44 @@ EOF
   [ "$status" -eq 0 ]
   [ -z "$output" ] || { echo "unexpected permissions under /opt/{uv-python,uv-tools,ghw-venv-sim}: $output"; false; }
 
-  # ato on system PATH, works offline under stripped env
-  run offline 'command -v ato && readlink /usr/local/bin/ato'
-  [ "$status" -eq 0 ]
-  [ "$output" = $'/usr/local/bin/ato\n/opt/uv-tools/atopile/bin/ato' ]
+  # ato on system PATH via POSIX wrapper (non-interactive + telemetry off by default)
+  run offline 'command -v ato && test -x /usr/local/bin/ato && test ! -L /usr/local/bin/ato && printf "%s %s\n" "$ATO_NON_INTERACTIVE" "$ATO_TELEMETRY"'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = $'/usr/local/bin/ato\n1 0' ]
 
-  run offline 'd=$(mktemp -d); trap "rm -rf \"$d\"" EXIT; env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$d" ATO_TELEMETRY=0 ato --version'
+  # Works offline under stripped env (no ATO_* passed) with closed stdin: no KiCAD prompt and no telemetry.yaml created
+  run offline 'd=$(mktemp -d); trap "rm -rf \"$d\"" EXIT; env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$d/home" PYTHONDONTWRITEBYTECODE=1 ato --version'
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$output" = "ato, version ${ATOPILE_VERSION}" ]
+
+  run offline '
+    set -eu
+    d=$(mktemp -d); trap "rm -rf \"$d\"" EXIT
+    mkdir -p "$d/proj/elec/src" "$d/home"
+    cat > "$d/proj/ato.yaml" <<"EOF"
+ato-version: ^0.2.0
+builds:
+  default:
+    entry: elec/src/smoke.ato:App
+EOF
+    cat > "$d/proj/elec/src/smoke.ato" <<"EOF"
+component Resistor:
+    footprint = "R0402"
+    signal a
+    signal b
+module App:
+    r = new Resistor
+EOF
+    (cd "$d/proj" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$d/home" PYTHONDONTWRITEBYTECODE=1 ato build </dev/null >/dev/null)
+    test -s "$d/proj/build/default.net"
+    test -s "$d/proj/build/manifest.json"
+    test ! -e "$d/home/.atopile/telemetry.yaml"
+    env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$d/home" PYTHONDONTWRITEBYTECODE=1 /opt/uv-tools/atopile/bin/python -c "import atopile.telemetry as t; assert t.load_telemetry_setting() is False"
+    test ! -e "$d/home/.atopile/telemetry.yaml"
+    echo "ato-headless-ok"
+  '
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "ato-headless-ok" ]
 
   # /opt/ghw-venv-sim: exact 7-package scikit-rf wheel closure, offline RF S-parameter smoke
   run offline 'env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp /opt/ghw-venv-sim/bin/python -c "

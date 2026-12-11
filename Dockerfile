@@ -250,10 +250,16 @@ RUN set -eu; \
     export UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/out/usr/local/bin UV_CACHE_DIR="$work/uv-cache" ATO_TELEMETRY=0; \
     mkdir -p /out/usr/local/bin; \
     uv tool install --no-cache --python 3.12 "atopile==${ATOPILE_VERSION}"; \
+    /opt/uv-tools/atopile/bin/python -c 'import pathlib, py_compile; p = pathlib.Path("/opt/uv-tools/atopile/lib/python3.12/site-packages/atopile/telemetry.py"); src = p.read_text(encoding="utf-8"); old = "def load_telemetry_setting() -> dict:\n    atopile_home = Path.home() / \".atopile\"\n    atopile_yaml = atopile_home / \"telemetry.yaml\"\n\n    if not atopile_yaml.exists():\n        atopile_home.mkdir(parents=True, exist_ok=True)\n        with atopile_yaml.open(\"w\") as f:\n            yaml = YAML()\n            yaml.dump({\"telemetry\": True}, f)\n        return True\n\n    with atopile_yaml.open() as f:\n        yaml = YAML()\n        config = yaml.load(f)\n        return config.get(\"telemetry\", True)\n"; new = "def load_telemetry_setting() -> bool:\n    import os\n    val = os.environ.get(\"ATO_TELEMETRY\", \"0\").strip().lower()\n    if val not in (\"1\", \"true\", \"yes\", \"on\"):\n        return False\n    atopile_home = Path.home() / \".atopile\"\n    atopile_yaml = atopile_home / \"telemetry.yaml\"\n    if not atopile_yaml.exists():\n        return False\n    with atopile_yaml.open() as f:\n        yaml = YAML()\n        config = yaml.load(f) or {}\n        return bool(config.get(\"telemetry\", False))\n"; assert src.count(old) == 1, "atopile telemetry.py format changed"; p.write_text(src.replace(old, new, 1), encoding="utf-8"); py_compile.compile(str(p), doraise=True)'; \
+    env -i HOME="$work/ato-home" PYTHONDONTWRITEBYTECODE=1 /opt/uv-tools/atopile/bin/python -c 'import atopile.telemetry as t; assert t.load_telemetry_setting() is False'; \
+    test ! -e "$work/ato-home/.atopile/telemetry.yaml"; \
+    rm -f /out/usr/local/bin/ato; \
+    printf '%s\n' '#!/bin/sh' 'export ATO_NON_INTERACTIVE="${ATO_NON_INTERACTIVE:-1}"' 'export ATO_TELEMETRY="${ATO_TELEMETRY:-0}"' 'exec /opt/uv-tools/atopile/bin/ato "$@"' > /out/usr/local/bin/ato; \
+    chmod 755 /out/usr/local/bin/ato; \
     uv venv --python 3.12 /opt/ghw-venv-sim; \
     uv pip install --no-cache --python /opt/ghw-venv-sim/bin/python --only-binary :all: --require-hashes --no-deps -r /sim-requirements.txt; \
     uv pip check --python /opt/ghw-venv-sim/bin/python; \
-    SCIKIT_RF_VERSION="$SCIKIT_RF_VERSION" /opt/ghw-venv-sim/bin/python -c 'import importlib.metadata as m, os, skrf; dists = sorted(m.distributions(), key=lambda d: d.metadata["Name"].lower()); assert len(dists) == 7, [(d.metadata["Name"], d.version) for d in dists]; assert skrf.__version__ == os.environ["SCIKIT_RF_VERSION"], skrf.__version__'; \
+    PYTHONDONTWRITEBYTECODE=1 SCIKIT_RF_VERSION="$SCIKIT_RF_VERSION" /opt/ghw-venv-sim/bin/python -c 'import importlib.metadata as m, os, skrf; dists = sorted(m.distributions(), key=lambda d: d.metadata["Name"].lower()); assert len(dists) == 7, [(d.metadata["Name"], d.version) for d in dists]; assert skrf.__version__ == os.environ["SCIKIT_RF_VERSION"], skrf.__version__'; \
     chmod -R a+rX,go-w /opt/uv-python /opt/uv-tools /opt/ghw-venv-sim; \
     rm -rf "$work" /hw-sim.env /sim-requirements.txt
 
@@ -359,9 +365,9 @@ RUN set -eu; \
     libclang_found=0; for f in /usr/lib/llvm-*/lib/libclang.so /usr/lib/*/libclang*.so; do if [ -r "$f" ]; then libclang_found=1; break; fi; done; test "$libclang_found" -eq 1; \
     dpkg-query -W pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev libgl1 libglu1-mesa libxrender1; \
     dpkg-query -W dbus-x11 libegl1 libgl1 libglu1-mesa libglib2.0-0 libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 libxext6; \
-    ngspice --version | head -n2; \
+    ngspice --version | grep -q 'ngspice'; \
     gmsh --version; \
-    ccx -v | head -n2; \
+    ccx -v | grep -q 'Version'; \
     atlc -v 2>&1 | grep -q 'atlc '; \
     verilator --version; \
     yosys -V; \
@@ -478,8 +484,8 @@ COPY --from=cad-venv /usr/local/cad-venv /usr/local/cad-venv
 COPY --from=blender /out/opt/ /opt/
 COPY --from=blender /out/usr/local/bin/ /usr/local/bin/
 
-# Container-scoped atopile CLI (/opt/uv-tools + /opt/uv-python, symlinked at
-# /usr/local/bin/ato) and isolated simulation Python 3.12 venv (/opt/ghw-venv-sim,
+# Container-scoped atopile CLI (/opt/uv-tools + /opt/uv-python, wrapped at
+# /usr/local/bin/ato with headless/no-telemetry defaults) and isolated simulation Python 3.12 venv (/opt/ghw-venv-sim,
 # hash-locked 7-package scikit-rf closure). Sits above COPY package.json so
 # frequent alphaclaw pin bumps reuse these layers from cache.
 COPY --from=hw-sim /opt/uv-python /opt/uv-python
@@ -582,8 +588,15 @@ RUN set -eu; \
     printf '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="blue"/></svg>\n' > "$scratch/box.svg"; \
     rsvg-convert "$scratch/box.svg" -o "$scratch/box.png"; \
     node -e 'const b = require("node:fs").readFileSync(process.argv[1]); if (b.length < 50 || b[0]!==0x89 || b[1]!==0x50 || b[2]!==0x4e || b[3]!==0x47) process.exit(1);' "$scratch/box.png"; \
-    test "$(readlink /usr/local/bin/ato)" = "/opt/uv-tools/atopile/bin/ato"; \
-    test "$(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$scratch/home" PYTHONDONTWRITEBYTECODE=1 ATO_TELEMETRY=0 ato --version)" = "ato, version ${ATOPILE_VERSION}"; \
+    test -x /usr/local/bin/ato && test ! -L /usr/local/bin/ato; \
+    test "$(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$scratch/home" PYTHONDONTWRITEBYTECODE=1 ato --version)" = "ato, version ${ATOPILE_VERSION}"; \
+    mkdir -p "$scratch/ato-proj/elec/src"; \
+    printf 'ato-version: ^0.2.0\nbuilds:\n  default:\n    entry: elec/src/smoke.ato:App\n' > "$scratch/ato-proj/ato.yaml"; \
+    printf 'component Resistor:\n    footprint = "R0402"\n    signal a\n    signal b\nmodule App:\n    r = new Resistor\n' > "$scratch/ato-proj/elec/src/smoke.ato"; \
+    (cd "$scratch/ato-proj" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$scratch/home" PYTHONDONTWRITEBYTECODE=1 ato build </dev/null >/dev/null); \
+    test -s "$scratch/ato-proj/build/default.net" && test -s "$scratch/ato-proj/build/manifest.json"; \
+    env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$scratch/home" PYTHONDONTWRITEBYTECODE=1 /opt/uv-tools/atopile/bin/python -c 'import atopile.telemetry as t; assert t.load_telemetry_setting() is False'; \
+    test ! -e "$scratch/home/.atopile/telemetry.yaml"; \
     env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$scratch/home" PYTHONDONTWRITEBYTECODE=1 SCIKIT_RF_VERSION="$SCIKIT_RF_VERSION" /opt/ghw-venv-sim/bin/python -c 'import importlib.metadata as m, os, numpy as np, skrf; dists = sorted(m.distributions(), key=lambda d: d.metadata["Name"].lower()); assert len(dists) == 7, [(d.metadata["Name"], d.version) for d in dists]; assert skrf.__version__ == os.environ["SCIKIT_RF_VERSION"], skrf.__version__; f = skrf.Frequency(1, 10, 5, "GHz"); s = np.zeros((5, 2, 2), dtype=complex); s[:, 0, 1] = s[:, 1, 0] = 1.0; n = skrf.Network(frequency=f, s=s, z0=50); assert np.allclose(np.abs((n ** n).s[:, 1, 0]), 1.0)'; \
     rm -rf "$scratch" /usr/local/cargo/.global-cache /usr/local/cargo/.package-cache /usr/local/cargo/.package-cache-mutate; \
     test "$(ls -A /usr/local/cargo | LC_ALL=C sort)" = "$cargo_before"
@@ -605,6 +618,8 @@ ENV ALPHACLAW_ROOT_DIR=/data
 # /usr/local/rustup.
 ENV GH_CONFIG_DIR=/data/.config/gh
 ENV ALPHACLAW_GATEWAY_ENV_PASSTHROUGH=GH_CONFIG_DIR,RUSTUP_HOME,CARGO_HOME
+ENV ATO_NON_INTERACTIVE=1
+ENV ATO_TELEMETRY=0
 
 # Route temp onto the persistent disk instead of the container's ephemeral /tmp.
 # OpenClaw is migrating hardcoded /tmp callsites to TMPDIR-aware APIs; any code

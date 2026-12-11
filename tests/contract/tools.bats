@@ -723,6 +723,8 @@ PY
     grep -qw -- "$p" <<<"$pkgs" || { echo "support apt RUN omits $p"; false; }
   done
   grep -qF 'dpkg-query -W ngspice gmsh calculix-ccx atlc verilator yosys librsvg2-bin poppler-utils;' <<<"$final_code"
+  grep -qF "ngspice --version | grep -q 'ngspice';" <<<"$final_code"
+  grep -qF "ccx -v | grep -q 'Version';" <<<"$final_code"
   grep -qF 'ngspice -b "$scratch/div.cir"' <<<"$final_code"
   grep -qF 'gmsh -3 "$scratch/box.geo"' <<<"$final_code"
   grep -qF 'ccx -i cube' <<<"$final_code"
@@ -785,6 +787,10 @@ PYLOCK
   grep -qF 'UV_TOOL_BIN_DIR=/out/usr/local/bin' <<<"$hw_stage"
   grep -qF 'ATO_TELEMETRY=0' <<<"$hw_stage"
   grep -qF 'uv tool install --no-cache --python 3.12 "atopile==${ATOPILE_VERSION}"' <<<"$hw_stage"
+  grep -qF 'atopile/telemetry.py' <<<"$hw_stage"
+  grep -qF 'ATO_NON_INTERACTIVE="${ATO_NON_INTERACTIVE:-1}"' <<<"$hw_stage"
+  grep -qF 'ATO_TELEMETRY="${ATO_TELEMETRY:-0}"' <<<"$hw_stage"
+  grep -qF 'exec /opt/uv-tools/atopile/bin/ato "$@"' <<<"$hw_stage"
   grep -qF 'uv venv --python 3.12 /opt/ghw-venv-sim;' <<<"$hw_stage"
   grep -qF -- '--only-binary :all:' <<<"$hw_stage"
   grep -qF -- '--require-hashes' <<<"$hw_stage"
@@ -800,7 +806,12 @@ PYLOCK
   # Container-scoped under /opt (never /data)
   run grep -E '/data/(ghw-venv-sim|uv-tools|uv-python)' <<<"$DF_CODE"
   [ "$status" -ne 0 ]
-  grep -qF 'test "$(readlink /usr/local/bin/ato)" = "/opt/uv-tools/atopile/bin/ato";' <<<"$final_code"
+  grep -qF 'test -x /usr/local/bin/ato && test ! -L /usr/local/bin/ato;' <<<"$final_code"
   grep -qF 'ato, version ${ATOPILE_VERSION}' <<<"$final_code"
+  grep -qF 'ato build </dev/null' <<<"$final_code"
+  grep -qF 'assert t.load_telemetry_setting() is False' <<<"$final_code"
+  grep -qF 'test ! -e "$scratch/home/.atopile/telemetry.yaml";' <<<"$final_code"
   grep -qF '/opt/ghw-venv-sim/bin/python' <<<"$final_code"
+  grep -qxF 'ENV ATO_NON_INTERACTIVE=1' "$DF"
+  grep -qxF 'ENV ATO_TELEMETRY=0' "$DF"
 }
