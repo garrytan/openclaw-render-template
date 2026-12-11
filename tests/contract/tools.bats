@@ -92,8 +92,10 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   grep -qxF 'FROM rust-toolchain AS monolith-build' "$DF"
   grep -qxF 'FROM node:24-bookworm-slim AS cad-venv' "$DF"
   grep -qxF 'FROM node:24-bookworm-slim AS blender' "$DF"
+  grep -qE '^FROM ghcr.io/astral-sh/uv:[0-9]+.[0-9]+.[0-9]+@sha256:[0-9a-f]{64} AS uv-bin$' "$DF"
+  grep -qxF 'FROM node:24-bookworm-slim AS hw-sim' "$DF"
   grep -qxF 'FROM node:24-bookworm-slim' "$DF"
-  [ "$(grep -c '^FROM ' "$DF")" -eq 7 ]
+  [ "$(grep -c '^FROM ' "$DF")" -eq 9 ]
   # Node 24 is the runtime (openclaw 2026.10.6 gates on >=24.22.1 <25 || >=26.12.1;
   # node:24-bookworm-slim resolves to 24.22.1+): no other base sneaks in. The
   # Debian release is pinned in the tag: the floating node:24-slim moving to a
@@ -111,6 +113,7 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   stage_text pins | grep -qF "grep '^KICAD_MAJOR=' /baked-tools.env > /kicad.env"
   stage_text pins | grep -qF "grep -E '^(CADQUERY|TRIMESH|NUMPY)_VERSION=' /baked-tools.env > /cad.env"
   stage_text pins | grep -qF "grep '^BLENDER_' /baked-tools.env > /blender.env"
+  stage_text pins | grep -qF "grep -E '^(UV|ATOPILE|SCIKIT_RF)_VERSION=' /baked-tools.env > /hw-sim.env"
   stage_text tools | grep -qF 'COPY baked-tools.env /opt/baked-tools.env'
   stage_text tools | grep -qF '. /opt/baked-tools.env;'
   stage_text tools | grep -qF 'install -m 0644 /opt/baked-tools.env /out/etc/baked-tools.env'
@@ -120,6 +123,8 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   stage_text cad-venv | grep -qF '. /cad.env;'
   stage_text blender | grep -qF 'COPY --from=pins /blender.env /blender.env'
   stage_text blender | grep -qF '. /blender.env;'
+  stage_text hw-sim | grep -qF 'COPY --from=pins /hw-sim.env /hw-sim.env'
+  stage_text hw-sim | grep -qF '. /hw-sim.env;'
   final_text | grep -qF 'COPY --from=pins /pg.env /opt/pg.env'
   final_text | grep -qF '. /opt/pg.env;'
   final_text | grep -qF 'COPY --from=pins /kicad.env /opt/kicad.env'
@@ -156,7 +161,7 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
       [[ "$line" == "RUN set -eu; "* ]] || { echo "RUN relies on set -e but does not open with it: ${line:0:80}"; false; }
     fi
   done < <(grep '^RUN ' <<<"$joined")
-  [ "$n" -eq 9 ]
+  [ "$n" -eq 10 ]
 }
 
 @test "Dockerfile: the final smoke compares every baked tool against the shipped manifest" {
@@ -181,6 +186,8 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   grep -qF 'NUMPY_VERSION="$NUMPY_VERSION"' <<<"$final"
   grep -qF 'kicad-cli --version | grep -qE "^${KICAD_MAJOR}\."' <<<"$final"
   grep -qF 'Blender ${BLENDER_VERSION}' <<<"$final"
+  grep -qF 'ato, version ${ATOPILE_VERSION}' <<<"$final"
+  grep -qF 'SCIKIT_RF_VERSION="$SCIKIT_RF_VERSION"' <<<"$final"
 }
 
 @test "Dockerfile: the header diagram names every package the apt/PGDG RUN installs" {
@@ -217,6 +224,10 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   ccad=$(line_of '^COPY --from=cad-venv /usr/local/cad-venv /usr/local/cad-venv$')
   cblender_opt=$(line_of '^COPY --from=blender /out/opt/ /opt/$')
   cblender_bin=$(line_of '^COPY --from=blender /out/usr/local/bin/ /usr/local/bin/$')
+  chwsim_py=$(line_of '^COPY --from=hw-sim /opt/uv-python /opt/uv-python$')
+  chwsim_tools=$(line_of '^COPY --from=hw-sim /opt/uv-tools /opt/uv-tools$')
+  chwsim_venv=$(line_of '^COPY --from=hw-sim /opt/ghw-venv-sim /opt/ghw-venv-sim$')
+  chwsim_bin=$(line_of '^COPY --from=hw-sim /out/usr/local/bin/ /usr/local/bin/$')
   apppkg=$(line_of '^COPY package\.json \./$')
   shim=$(line_of '/usr/bin/claude --version')
   ctools=$(line_of '^COPY --from=tools /out/usr/local/bin/ /usr/local/bin/$')
@@ -226,7 +237,7 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   start=$(line_of '^COPY start.sh /start.sh$')
   tmpdir=$(line_of '^ENV TMPDIR=/data/tmp$')
   mkd=$(line_of '^RUN mkdir -p /data/tmp')
-  for v in apt1 pgdg claude cb crustup ccargo ccad cblender_opt cblender_bin apppkg shim ctools cenv ctspolicy cmono start tmpdir mkd; do
+  for v in apt1 pgdg claude cb crustup ccargo ccad cblender_opt cblender_bin chwsim_py chwsim_tools chwsim_venv chwsim_bin apppkg shim ctools cenv ctspolicy cmono start tmpdir mkd; do
     [ -n "${!v}" ] || { echo "missing anchor: $v"; false; }
   done
   [ "$apt1" -lt "$pgdg" ]
@@ -237,7 +248,11 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   [ "$ccargo" -lt "$ccad" ]
   [ "$ccad" -lt "$cblender_opt" ]
   [ "$cblender_opt" -lt "$cblender_bin" ]
-  [ "$cblender_bin" -lt "$apppkg" ]
+  [ "$cblender_bin" -lt "$chwsim_py" ]
+  [ "$chwsim_py" -lt "$chwsim_tools" ]
+  [ "$chwsim_tools" -lt "$chwsim_venv" ]
+  [ "$chwsim_venv" -lt "$chwsim_bin" ]
+  [ "$chwsim_bin" -lt "$apppkg" ]
   [ "$apppkg" -lt "$shim" ]
   [ "$shim" -lt "$ctools" ]
   [ "$shim" -lt "$ctspolicy" ]
@@ -344,7 +359,7 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   [ "$status" -ne 0 ]
   while read -r src; do
     case "$src" in
-      package.json|start.sh|failure-server.js|baked-tools.env|cad-requirements.txt|debug-start.sh) ;;
+      package.json|start.sh|failure-server.js|baked-tools.env|cad-requirements.txt|sim-requirements.txt|debug-start.sh) ;;
       *) echo "unexpected COPY source: $src"; false ;;
     esac
   done < <(grep '^COPY ' "$DF" | grep -v -- '--from=' | awk '{print $2}')
@@ -638,10 +653,10 @@ PY
   grep -qF '> /usr/bin/cad-python' <<<"$final_code"
   run grep -E 'ln -s.*/cad-python' <<<"$final_code"
   [ "$status" -ne 0 ]
-  # CAD venv never lives under /data; out-of-scope EDA packages stay out
+  # CAD venv never lives under /data; out-of-scope EDA packages stay out (ngspice is baked in Tier-2 solvers)
   run grep -E '/data/cad-venv|cad-venv.*=/data' <<<"$DF_CODE"
   [ "$status" -ne 0 ]
-  run grep -iE '(ngspice|klayout|gdstk)' <<<"$DF_CODE"
+  run grep -iE '(klayout|gdstk)' <<<"$DF_CODE"
   [ "$status" -ne 0 ]
 }
 
@@ -698,4 +713,105 @@ PY
     grep -qw -- "$p" <<<"$pkgs" || { echo "support apt RUN omits $p"; false; }
   done
   grep -qF "dpkg-query -W dbus-x11 libegl1 libgl1 libglu1-mesa libglib2.0-0 libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 libxext6;" <<<"$final"
+}
+
+@test "Dockerfile: Tier-2 hardware/physics apt solvers are baked above npm and smoked at build" {
+  final=$(final_text)
+  final_code=$(grep -vE '^[[:space:]]*#' <<<"$final")
+  pkgs=$(grep -oE 'apt-get install -y --no-install-recommends ca-certificates[^;&]*' <<<"$final" | head -1)
+  for p in ngspice gmsh calculix-ccx atlc verilator yosys librsvg2-bin poppler-utils; do
+    grep -qw -- "$p" <<<"$pkgs" || { echo "support apt RUN omits $p"; false; }
+  done
+  grep -qF 'dpkg-query -W ngspice gmsh calculix-ccx atlc verilator yosys librsvg2-bin poppler-utils;' <<<"$final_code"
+  grep -qF "ngspice --version | grep -q 'ngspice';" <<<"$final_code"
+  grep -qF "ccx -v | grep -q 'Version';" <<<"$final_code"
+  grep -qF 'ngspice -b "$scratch/div.cir"' <<<"$final_code"
+  grep -qF 'gmsh -3 "$scratch/box.geo"' <<<"$final_code"
+  grep -qF 'ccx -i cube' <<<"$final_code"
+  grep -qF 'atlc -S "$scratch/coax.bmp"' <<<"$final_code"
+  grep -qF 'verilator --lint-only "$scratch/inv.v"' <<<"$final_code"
+  grep -qF 'yosys -p "read_verilog $scratch/inv.v; synth -top inv; stat"' <<<"$final_code"
+  grep -qF 'rsvg-convert "$scratch/box.svg" -o "$scratch/box.png"' <<<"$final_code"
+  [ "$(line_of 'ngspice gmsh calculix-ccx atlc verilator yosys librsvg2-bin ')" -lt "$(line_of '^RUN npm install -g @anthropic-ai/claude-code@')" ]
+}
+
+@test "Dockerfile: uv-bin is digest-pinned build-only, atopile is container-scoped, and /opt/ghw-venv-sim is hash-locked 7-package scikit-rf closure" {
+  uv_ver=$(env_value UV_VERSION)
+  ato_ver=$(env_value ATOPILE_VERSION)
+  skrf_ver=$(env_value SCIKIT_RF_VERSION)
+  [ -n "$uv_ver" ] && [ -n "$ato_ver" ] && [ -n "$skrf_ver" ]
+  grep -qE "^FROM ghcr\.io/astral-sh/uv:${uv_ver}@sha256:[0-9a-f]{64} AS uv-bin$" "$DF"
+
+  req="$REPO/sim-requirements.txt"
+  [ -s "$req" ]
+  grep -qE "^scikit-rf==${skrf_ver} " "$req"
+  run grep -i latest "$req"
+  [ "$status" -ne 0 ]
+  python3 - "$req" <<'PYLOCK'
+import re, sys
+pkg_re = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9._+!-]+( ; .+)? \\$')
+hash_re = re.compile(r'^    --hash=sha256:[0-9a-f]{64}( \\)?$')
+lines = [l.rstrip('\r\n') for l in open(sys.argv[1], encoding='utf-8')]
+pkgs = 0
+in_pkg = False
+has_hash = False
+for idx, line in enumerate(lines, 1):
+    if not line.strip() or line.lstrip().startswith('#'):
+        continue
+    if pkg_re.match(line):
+        if in_pkg and not has_hash:
+            raise SystemExit(f"package before line {idx} has no sha256 hash")
+        pkgs += 1
+        in_pkg = True
+        has_hash = False
+    elif hash_re.match(line):
+        if not in_pkg:
+            raise SystemExit(f"orphan hash on line {idx}")
+        has_hash = True
+        if not line.endswith('\\'):
+            in_pkg = False
+    else:
+        raise SystemExit(f"unexpected lockfile line {idx}: {line}")
+if in_pkg and not has_hash:
+    raise SystemExit("final package has no sha256 hash")
+assert pkgs == 7, f"expected exactly 7 packages in sim-requirements.txt, got {pkgs}"
+PYLOCK
+
+  hw_stage=$(stage_text hw-sim)
+  apt_line=$(grep -n 'apt-get install.*ca-certificates' <<<"$hw_stage" | head -1 | cut -d: -f1)
+  copy_req_line=$(grep -n '^COPY sim-requirements.txt /sim-requirements.txt$' <<<"$hw_stage" | head -1 | cut -d: -f1)
+  [ -n "$apt_line" ] && [ -n "$copy_req_line" ] && [ "$apt_line" -lt "$copy_req_line" ]
+  grep -qF 'COPY --from=uv-bin /uv /usr/local/bin/uv' <<<"$hw_stage"
+  grep -qF 'UV_PYTHON_INSTALL_DIR=/opt/uv-python' <<<"$hw_stage"
+  grep -qF 'UV_TOOL_DIR=/opt/uv-tools' <<<"$hw_stage"
+  grep -qF 'UV_TOOL_BIN_DIR=/out/usr/local/bin' <<<"$hw_stage"
+  grep -qF 'ATO_TELEMETRY=0' <<<"$hw_stage"
+  grep -qF 'uv tool install --no-cache --python 3.12 "atopile==${ATOPILE_VERSION}"' <<<"$hw_stage"
+  grep -qF 'atopile/telemetry.py' <<<"$hw_stage"
+  grep -qF 'ATO_NON_INTERACTIVE="${ATO_NON_INTERACTIVE:-1}"' <<<"$hw_stage"
+  grep -qF 'ATO_TELEMETRY="${ATO_TELEMETRY:-0}"' <<<"$hw_stage"
+  grep -qF 'exec /opt/uv-tools/atopile/bin/ato "$@"' <<<"$hw_stage"
+  grep -qF 'uv venv --python 3.12 /opt/ghw-venv-sim;' <<<"$hw_stage"
+  grep -qF -- '--only-binary :all:' <<<"$hw_stage"
+  grep -qF -- '--require-hashes' <<<"$hw_stage"
+  grep -qF -- '--no-deps' <<<"$hw_stage"
+  grep -qF -- '-r /sim-requirements.txt;' <<<"$hw_stage"
+  grep -qF 'uv pip check --python /opt/ghw-venv-sim/bin/python;' <<<"$hw_stage"
+  grep -qF 'chmod -R a+rX,go-w /opt/uv-python /opt/uv-tools /opt/ghw-venv-sim;' <<<"$hw_stage"
+
+  final_code=$(final_text | grep -vE '^[[:space:]]*#')
+  # uv binary stays build-only, never copied into final
+  run grep -E 'COPY --from=uv-bin' <<<"$final_code"
+  [ "$status" -ne 0 ]
+  # Container-scoped under /opt (never /data)
+  run grep -E '/data/(ghw-venv-sim|uv-tools|uv-python)' <<<"$DF_CODE"
+  [ "$status" -ne 0 ]
+  grep -qF 'test -x /usr/local/bin/ato && test ! -L /usr/local/bin/ato;' <<<"$final_code"
+  grep -qF 'ato, version ${ATOPILE_VERSION}' <<<"$final_code"
+  grep -qF 'ato build </dev/null' <<<"$final_code"
+  grep -qF 'assert t.load_telemetry_setting() is False' <<<"$final_code"
+  grep -qF 'test ! -e "$scratch/home/.atopile/telemetry.yaml";' <<<"$final_code"
+  grep -qF '/opt/ghw-venv-sim/bin/python' <<<"$final_code"
+  grep -qxF 'ENV ATO_NON_INTERACTIVE=1' "$DF"
+  grep -qxF 'ENV ATO_TELEMETRY=0' "$DF"
 }

@@ -59,7 +59,7 @@ setup_file() {
   # shellcheck disable=SC1091
   . "$REPO/baked-tools.env"
   set +a
-  for k in CADDY_VERSION TAILSCALE_VERSION BUN_VERSION MONOLITH_VERSION NGROK_VERSION GH_VERSION RUST_VERSION PG_MAJOR KICAD_MAJOR BLENDER_VERSION; do
+  for k in CADDY_VERSION TAILSCALE_VERSION BUN_VERSION MONOLITH_VERSION NGROK_VERSION GH_VERSION RUST_VERSION PG_MAJOR KICAD_MAJOR BLENDER_VERSION UV_VERSION ATOPILE_VERSION SCIKIT_RF_VERSION; do
     [ -n "${!k}" ] || { echo "baked-tools.env is missing $k" >&2; return 1; }
   done
   ARCH="$(docker run --rm "$IMAGE" dpkg --print-architecture)"
@@ -579,7 +579,7 @@ EOF
   [ "$status" -eq 0 ]
   [ -z "$output" ] || { echo "$output"; false; }
 
-  run offline 'for b in ngspice klayout; do command -v "$b" >/dev/null && echo "unexpected $b"; done; true'
+  run offline 'for b in klayout; do command -v "$b" >/dev/null && echo "unexpected $b"; done; true'
   [ "$status" -eq 0 ]
   [ -z "$output" ] || { echo "$output"; false; }
 
@@ -803,13 +803,15 @@ finally:
     [ "$status" -ne 0 ]
   done
   for f in /root/.gnupg /etc/systemd/system/tailscaled.service /lib/systemd/system/tailscaled.service \
-           /etc/default/tailscaled /etc/caddy /var/lib/tailscale /opt/pg.env /opt/kicad.env /opt/baked-tools.env /cad.env /blender.env /out; do
+           /etc/default/tailscaled /etc/caddy /var/lib/tailscale /opt/pg.env /opt/kicad.env /opt/baked-tools.env /cad.env /blender.env /hw-sim.env /sim-requirements.txt /root/.atopile /out; do
     run offline "test -e $f"
     [ "$status" -ne 0 ]
   done
   run offline "dpkg -s python3-venv"
   [ "$status" -ne 0 ]
   run offline "dpkg -s systemd"
+  [ "$status" -ne 0 ]
+  run offline "command -v uv"
   [ "$status" -ne 0 ]
 }
 
@@ -959,6 +961,209 @@ PY
   [ "$status" -ne 0 ] || { echo "unresolved hardware runtime libs: $output"; false; }
 }
 
+@test "Tier-2 hardware/physics apt solvers: ngspice, gmsh, ccx, atlc, verilator, yosys, rsvg-convert run real headless workloads offline" {
+  run offline 'for p in ngspice gmsh calculix-ccx atlc verilator yosys librsvg2-bin poppler-utils; do dpkg -s "$p" 2>/dev/null | grep -qx "Status: install ok installed" || echo "missing $p"; done'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "$output"; false; }
+
+  run offline 'set -eu
+    d="$(mktemp -d)"
+    trap "rm -rf \"$d\"" EXIT
+
+    # 1. ngspice DC operating-point + RC transient simulation
+    cat > "$d/rc.cir" <<"EOF"
+RC step and divider
+V1 in 0 PULSE(0 10 0 1n 1n 10m 20m)
+R1 in mid 1k
+R2 mid 0 1k
+C1 mid 0 1u
+.tran 0.5m 5m
+.op
+.end
+EOF
+    ngspice -b "$d/rc.cir" | grep -q "No. of Data Rows"
+
+    # 2. gmsh 3D tetrahedral mesh generation
+    cat > "$d/box.geo" <<"EOF"
+SetFactory("OpenCASCADE");
+Box(1) = {0, 0, 0, 1, 1, 1};
+Mesh.CharacteristicLengthMax = 0.5;
+EOF
+    gmsh -3 "$d/box.geo" -o "$d/box.msh" -v 1
+    grep -qF "\$Nodes" "$d/box.msh" && grep -qF "\$Elements" "$d/box.msh"
+
+    # 3. CalculiX ccx 3D linear static FEA
+    cat > "$d/cube.inp" <<"EOF"
+*NODE, NSET=NALL
+1, 0.0, 0.0, 0.0
+2, 1.0, 0.0, 0.0
+3, 1.0, 1.0, 0.0
+4, 0.0, 1.0, 0.0
+5, 0.0, 0.0, 1.0
+6, 1.0, 0.0, 1.0
+7, 1.0, 1.0, 1.0
+8, 0.0, 1.0, 1.0
+*ELEMENT, TYPE=C3D8, ELSET=EALL
+1, 1, 2, 3, 4, 5, 6, 7, 8
+*MATERIAL, NAME=STEEL
+*ELASTIC
+210000.0, 0.3
+*SOLID SECTION, ELSET=EALL, MATERIAL=STEEL
+*BOUNDARY
+1, 1, 3
+2, 2, 3
+3, 3, 3
+4, 1, 1
+4, 3, 3
+*STEP
+*STATIC
+*CLOAD
+5, 3, 100.0
+6, 3, 100.0
+7, 3, 100.0
+8, 3, 100.0
+*NODE PRINT, NSET=NALL
+U
+*END STEP
+EOF
+    (cd "$d" && ccx -i cube >/dev/null)
+    grep -q "displacements" "$d/cube.dat"
+
+    # 4. atlc 2D transmission-line impedance solver
+    python3 - "$d/coax.bmp" <<"PYBMP"
+import struct, sys
+w, h = 40, 40
+stride = ((w * 3 + 3) // 4) * 4
+img = bytearray(stride * h)
+for y in range(h):
+    for x in range(w):
+        if x < 4 or x >= w - 4 or y < 4 or y >= h - 4:
+            bgr = (0, 255, 0)
+        elif 16 <= x < 24 and 16 <= y < 24:
+            bgr = (0, 0, 255)
+        else:
+            bgr = (255, 255, 255)
+        img[y * stride + x * 3 : y * stride + x * 3 + 3] = bytes(bgr)
+hdr = struct.pack("<2sIHHI", b"BM", 54 + len(img), 0, 0, 54)
+dib = struct.pack("<IIIHHIIIIII", 40, w, h, 1, 24, 0, len(img), 2835, 2835, 0, 0)
+with open(sys.argv[1], "wb") as f:
+    f.write(hdr + dib + img)
+PYBMP
+    atlc -S "$d/coax.bmp" | grep -q "Zo="
+
+    # 5. verilator RTL lint
+    cat > "$d/inv.v" <<"EOF"
+module inv(input wire a, output wire y);
+  assign y = ~a;
+endmodule
+EOF
+    verilator --version | grep -q "^Verilator "
+    verilator --lint-only "$d/inv.v"
+
+    # 6. yosys RTL synthesis
+    yosys -V | grep -q "^Yosys "
+    yosys -p "read_verilog $d/inv.v; synth -top inv; stat" | grep -qE "Number of cells:[[:space:]]*1"
+
+    # 7. rsvg-convert SVG -> PNG rasterization
+    printf "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"blue\"/></svg>\n" > "$d/box.svg"
+    rsvg-convert "$d/box.svg" -o "$d/box.png"
+    node -e "const b = require(\"node:fs\").readFileSync(process.argv[1]); if (b.length < 50 || b[0]!==0x89 || b[1]!==0x50 || b[2]!==0x4e || b[3]!==0x47) process.exit(1);" "$d/box.png"
+
+    echo "tier2-apt-ok"
+  '
+  [ "$status" -eq 0 ] || { echo "Tier-2 apt solver smoke failed: $output"; false; }
+  [ "$output" = "tier2-apt-ok" ] || grep -q 'tier2-apt-ok' <<<"$output"
+}
+
+@test "atopile CLI and /opt/ghw-venv-sim (scikit-rf): pinned versions, container-scoped, clean ldd, 7-pkg closure, offline smoke" {
+  # Container-scoped under /opt (never /data), root-owned, zero group/world-writable paths
+  run offline 'for d in /opt/uv-python /opt/uv-tools /opt/ghw-venv-sim; do test -d "$d" || { echo "missing $d"; exit 1; }; test "$(stat -c %u:%g "$d")" = "0:0" || { echo "owner $d"; exit 1; }; find "$d" ! -type l -perm /022 -print; done'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "unexpected permissions under /opt/{uv-python,uv-tools,ghw-venv-sim}: $output"; false; }
+
+  # ato on system PATH via POSIX wrapper (non-interactive + telemetry off by default)
+  run offline 'command -v ato && test -x /usr/local/bin/ato && test ! -L /usr/local/bin/ato && printf "%s %s\n" "$ATO_NON_INTERACTIVE" "$ATO_TELEMETRY"'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = $'/usr/local/bin/ato\n1 0' ]
+
+  # Works offline under stripped env (no ATO_* passed) with closed stdin: no KiCAD prompt and no telemetry.yaml created
+  run offline 'd=$(mktemp -d); trap "rm -rf \"$d\"" EXIT; env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$d/home" PYTHONDONTWRITEBYTECODE=1 ato --version'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "ato, version ${ATOPILE_VERSION}" ]
+
+  run offline '
+    set -eu
+    d=$(mktemp -d); trap "rm -rf \"$d\"" EXIT
+    mkdir -p "$d/proj/elec/src" "$d/home"
+    cat > "$d/proj/ato.yaml" <<"EOF"
+ato-version: ^0.2.0
+builds:
+  default:
+    entry: elec/src/smoke.ato:App
+EOF
+    cat > "$d/proj/elec/src/smoke.ato" <<"EOF"
+component Resistor:
+    footprint = "R0402"
+    signal a
+    signal b
+module App:
+    r = new Resistor
+EOF
+    (cd "$d/proj" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$d/home" PYTHONDONTWRITEBYTECODE=1 ato build </dev/null >/dev/null)
+    test -s "$d/proj/build/default.net"
+    test -s "$d/proj/build/manifest.json"
+    test ! -e "$d/home/.atopile/telemetry.yaml"
+    env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$d/home" PYTHONDONTWRITEBYTECODE=1 /opt/uv-tools/atopile/bin/python -c "import atopile.telemetry as t; assert t.load_telemetry_setting() is False"
+    test ! -e "$d/home/.atopile/telemetry.yaml"
+    echo "ato-headless-ok"
+  '
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "ato-headless-ok" ]
+
+  # /opt/ghw-venv-sim: exact 7-package scikit-rf wheel closure, offline RF S-parameter smoke
+  run offline 'env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp /opt/ghw-venv-sim/bin/python -c "
+import importlib.metadata as m, numpy as np, skrf
+dists = sorted((d.metadata[\"Name\"].lower(), d.version) for d in m.distributions())
+expected = [\"numpy\", \"pandas\", \"python-dateutil\", \"scikit-rf\", \"scipy\", \"typing-extensions\", \"tzdata\"]
+names = [n.replace(\"_\", \"-\") for n, _ in dists]
+assert names == expected, f\"unexpected closure: {dists}\"
+f = skrf.Frequency(1, 10, 10, \"GHz\")
+s = np.zeros((10, 2, 2), dtype=complex)
+s[:, 0, 1] = s[:, 1, 0] = 1.0
+n = skrf.Network(frequency=f, s=s, z0=50)
+casc = n ** n
+assert np.allclose(np.abs(casc.s[:, 1, 0]), 1.0)
+print(skrf.__version__, len(dists))
+"'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "${SCIKIT_RF_VERSION} 7" ]
+
+  # Zero unresolved shared libraries in /opt/ghw-venv-sim (direct ldd) and /opt/uv-tools/atopile (including auditwheel .libs siblings)
+  run offline 'find /opt/ghw-venv-sim -type f -name "*.so*" | while read -r f; do ldd "$f" 2>&1 | grep "not found" | sed "s|^|$f: |"; done; true'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "unresolved /opt/ghw-venv-sim shared libraries: $output"; false; }
+
+  run offline 'find /opt/uv-tools/atopile -type f -name "*.so*" | while read -r f; do LD_LIBRARY_PATH="$(dirname "$f")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$f" 2>&1 | grep "not found" | sed "s|^|$f: |"; done; true'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "unresolved /opt/uv-tools/atopile shared libraries: $output"; false; }
+
+  run offline 'd=$(mktemp -d); trap "rm -rf \"$d\"" EXIT; env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$d" PYTHONDONTWRITEBYTECODE=1 ATO_TELEMETRY=0 /opt/uv-tools/atopile/bin/python -c "import atopile, igraph; print(\"atopile-import-ok\")"'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "atopile-import-ok" ]
+
+  # Verify alphaclaw, openclaw, root express 4.x, and tar inside the built image
+  run offline 'node -e "
+const ac = require(\"/app/node_modules/alphaclaw/package.json\").version;
+const oc = require(\"/app/node_modules/openclaw/package.json\").version;
+const ex = require(\"/app/node_modules/express/package.json\").version;
+const tar = require(\"/app/node_modules/tar/package.json\").version;
+if (!/^4\./.test(ex)) throw new Error(\"expected express 4.x, got \" + ex);
+console.log(ac, oc, ex, tar);
+"'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qE '^[0-9]+\.[0-9]+\.[0-9]+ [0-9]+\.[0-9]+\.[0-9]+ 4\.[0-9]+\.[0-9]+ [0-9]+\.[0-9]+\.[0-9]+$' <<<"$output"
+}
+
 # --- architecture + shared libraries -------------------------------------------------
 
 @test "architecture is consistent and every baked binary's shared libraries resolve" {
@@ -974,7 +1179,8 @@ PY
              /usr/bin/git-lfs /usr/bin/jq /usr/bin/ffmpeg /usr/bin/ffprobe /usr/bin/zstd /usr/bin/unzip \
              /usr/bin/zip /usr/bin/xz /usr/bin/sqlite3 /usr/bin/rg /usr/bin/convert /usr/local/bin/ngrok /usr/local/bin/gh \
              /usr/bin/Xvfb /usr/bin/xauth /usr/bin/xdpyinfo /usr/bin/xkbcomp /usr/bin/mkfontscale \
-             /usr/bin/pdftoppm /usr/bin/tesseract /usr/bin/pkg-config /usr/bin/cmake /usr/bin/clang /usr/bin/kicad-cli; do
+             /usr/bin/pdftoppm /usr/bin/tesseract /usr/bin/pkg-config /usr/bin/cmake /usr/bin/clang /usr/bin/kicad-cli \
+             /usr/bin/ngspice /usr/bin/gmsh /usr/bin/ccx /usr/bin/atlc /usr/bin/verilator /usr/bin/yosys /usr/bin/rsvg-convert; do
     run offline "test -x $bin"
     [ "$status" -eq 0 ] || { echo "$bin is missing or not executable"; false; }
     run offline "ldd $bin 2>&1; true"
@@ -1097,7 +1303,7 @@ PY
   run docker exec "$C_BOOT" sh -c 'cat /etc/crontab /etc/cron.d/* 2>/dev/null; crontab -l 2>/dev/null; true'
   [ "$status" -eq 0 ]
   CRON="$output"
-  run grep -Ew 'caddy|tailscale|tailscaled|monolith|bun|bunx|psql|pg_dump|pg_restore|ngrok|Xvfb|xvfb-run|rustc|cargo|rustup|cad-python|kicad-cli|blender' <<<"$CRON"
+  run grep -Ew 'caddy|tailscale|tailscaled|monolith|bun|bunx|psql|pg_dump|pg_restore|ngrok|Xvfb|xvfb-run|rustc|cargo|rustup|cad-python|kicad-cli|blender|ngspice|gmsh|ccx|atlc|verilator|yosys|rsvg-convert|ato' <<<"$CRON"
   [ "$status" -ne 0 ]
 }
 

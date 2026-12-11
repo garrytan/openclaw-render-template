@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.76] - 2026-12-10
+
+### Added
+- Bakes Tier-2 offline hardware and physics solvers from Debian bookworm apt (`--no-install-recommends`, alongside existing `poppler-utils`): `ngspice` (`39.3+ds-1`), `gmsh` (`4.8.4+ds2-3`), `calculix-ccx` (`ccx` `2.20-1`), `atlc` (`4.6.1-5`), `verilator` (`5.006-3`), `yosys` (`0.23-6`), and `librsvg2-bin` (`rsvg-convert` `2.54.7+dfsg-1~deb12u2`) for headless SPICE simulation, 3D tetrahedral meshing/FEA, 2D transmission-line EM solving, RTL lint/synthesis, and SVG rasterization without pulling `systemd`.
+- Bakes `atopile` `0.2.69` (Python 3.12 via build-only digest-pinned `uv` `0.13.4`) in container-scoped `/opt/uv-tools` + `/opt/uv-python` with a POSIX wrapper at `/usr/local/bin/ato` defaulting `ATO_NON_INTERACTIVE=1` and `ATO_TELEMETRY=0` (`a+rX,go-w`, never under `/data` or `/root`) and `atopile/telemetry.py` patched so telemetry stays off by default without writing `~/.atopile/telemetry.yaml`.
+- Bakes isolated RF/microwave simulation Python 3.12 venv at `/opt/ghw-venv-sim` containing the SHA-256 hash-locked, wheel-only 7-package `scikit-rf` `2.3.0` closure (`sim-requirements.txt`: `numpy==2.5.5`, `pandas==3.1.2`, `python-dateutil==4.0.0`, `scikit-rf==2.3.0`, `scipy==1.18.1`, `typing-extensions==4.16.0`, `tzdata==2026.6`, verified identical across `x86_64` and `aarch64`), copied above `COPY package.json ./` so future AlphaClaw pin bumps reuse the layers from cache.
+- Extends build smokes, contract tests (`98/98`), and offline Docker E2E tests (`68/68`) covering every Tier-2 solver, headless `ato build` + telemetry-off checks, and `/opt/ghw-venv-sim` S-parameter network evaluation (`+247.61 MB` / `+236.14 MiB` CI compressed OCI delta on `amd64`, `2.549 GB -> 2.797 GB`; `+1,053.35 MB` unpacked rootfs delta, `10.317 GB -> 11.370 GB`).
+
+### Changed
+- AlphaClaw is pinned to v0.10.390 (`0b24cdbc`), staying on OpenClaw `2026.12.4` and `node:24-bookworm-slim` with no SQLite schema migration from `2.0.0.75`. The previous pin was v0.10.389 (`d16d3295`).
+- Brings in AlphaClaw v0.10.390: defers `while_running` required-plugin guard checks during slow (>120 s) multi-plugin cold boots until the gateway logs `http server listening`, `/readyz` turns ready, or the startup grace ceiling expires, preventing false holds while keeping webhooks fail-closed (503) throughout.
+- Updates `package-lock.json` to match AlphaClaw v0.10.390 (`openclaw@2026.12.4`, root `express@4.22.3`, `tar@8.0.5`, zero `overrides`).
+
 ## [2.0.0.75] - 2026-12-09
 
 ### Changed

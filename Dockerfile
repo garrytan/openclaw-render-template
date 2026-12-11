@@ -1,7 +1,7 @@
 # Image build pipeline (keep this diagram in sync with the stages below; see
 # CLAUDE.md "Baked tools"):
 #
-#  baked-tools.env (repo; the single pin source: versions, checksums, MONOLITH_REV, PG_MAJOR, KICAD_MAJOR, CAD*, BLENDER*)
+#  baked-tools.env (repo; the single pin source: versions, checksums, MONOLITH_REV, PG_MAJOR, KICAD_MAJOR, CAD*, BLENDER*, UV_VERSION, ATOPILE_VERSION, SCIKIT_RF_VERSION)
 #       │ COPY                                   │ COPY
 #       ▼                                        ▼
 #  ┌─ stage pins (node:24-bookworm-slim) ┐  ┌─ stage tools (node:24-bookworm-slim) ─────────────┐
@@ -11,12 +11,13 @@
 #  │ /cad.env      = CADQUERY/TRIMESH/    │  │     bun,bunx→bun,ngrok,gh} ;                      │
 #  │                 NUMPY_VERSION lines  │  │     /out/etc/baked-tools.env,                     │
 #  │ /blender.env  = BLENDER_* lines      │  │     /out/etc/tailscale/syspolicy.json             │
-#  │ (each file changes only when its own │  └─────────────────────────┬─────────────────────────┘
+#  │ /hw-sim.env   = UV/ATOPILE/SCIKIT_RF │  └─────────────────────────┬─────────────────────────┘
+#  │ (each file changes only when its own │                            │
 #  │  pins change, so downstream caches   │                            │
 #  │  survive unrelated pin bumps)        │                            │
-#  └──────┬─────────────┬───────────┬─────┴───────┐                    │
-#         │/monolith.env│/pg,/kicad │ /cad.env    │ /blender.env       │
-#         ▼             │           ▼             ▼                    │
+#  └──────┬─────────────┬───────────┬─────┴───────┬─────────────┐      │
+#         │/monolith.env│/pg,/kicad │ /cad.env    │ /blender.env│/hw-sim.env
+#         ▼             │           ▼             ▼             ▼      │
 #  ┌─ stage rust-toolchain (rust:<pinned digest>) ──┐  ┌─ stage cad-venv (node:24-bookworm-slim) ─┐
 #  │ minimal profile + aarch64-unknown-linux-gnu    │  │ apt: python3 python3-venv (build-only)   │
 #  │ /usr/local/{rustup,cargo} (chmod -R go-w)      │  │ pip --only-binary=:all: --require-hashes │
@@ -28,8 +29,16 @@
 #  │   --rev $MONOLITH_REV --locked → /opt/monolith  │  │ amd64: dl + sha256sum -c → /out/opt/    │
 #  └──────┬──────────────────────────────────────────┘  │   blender (go-w; GPU-only Cycles blobs  │
 #         │                                             │   pruned) + /out/usr/local/bin/blender; │
-#         │                                             │ non-amd64: empty /out (skips cleanly)   │
-#         │                 │                           └─────────────────────────┬───────────────┘
+#         │  ┌─ stage uv-bin (ghcr.io/astral-sh/uv:<pinned digest>) ──┐                           │
+#         │  │ build-only multi-arch uv binary (never copied to final)│                           │
+#         │  └─────────────────────────┬──────────────────────────────┘                           │
+#         │                            ▼                                                          │
+#         │  ┌─ stage hw-sim (node:24-bookworm-slim) ─────────────────────────────────────────┐   │
+#         │  │ uv tool install --python 3.12 atopile==$ATOPILE_VERSION → /opt/uv-{python,tools}│  │
+#         │  │   + /out/usr/local/bin/ato; uv pip --only-binary :all: --require-hashes --no-deps│ │
+#         │  │   -r sim-requirements.txt → /opt/ghw-venv-sim (7-pkg scikit-rf closure, a+rX,go-w)││
+#         │  └──────────────────────────────────────────────┬─────────────────────────────────┘   │
+#         │                 │                               │                     │
 #  ┌─ final (node:24-bookworm-slim) ─┼─ layer order is load-bearing ──────────────┼──┐
 #  │ 1 apt line (git curl … tmux)                UNCHANGED                        │  │
 #  │ 2 NEW apt/PGDG/backports RUN (reads /pg.env, /kicad.env):                    │  │
@@ -52,6 +61,8 @@
 #  │   libx11-6 libxi6 libxxf86vm1 libxfixes3 libsm6 libice6 libxext6             │  │
 #  │   (headless GL/EGL/X11/GLib libs for cad-venv, Blender, and atopile;         │  │
 #  │   dbus-x11 satisfies KiCad's session-bus dep without pulling systemd);       │  │
+#  │   ngspice gmsh calculix-ccx atlc verilator yosys librsvg2-bin                │  │
+#  │   (Tier-2 SPICE, 3D tetrahedral mesh/FEA, 2D EM, RTL lint/synth, SVG);       │  │
 #  │   xvfb xauth x11-utils x11-xkb-utils xfonts-utils (a virtual                 │  │
 #  │   X display for the agent's headed browser; every binary                     │  │
 #  │   checked with command -v, xvfb-run smoke);                                  │  │
@@ -66,7 +77,9 @@
 #  │    /usr/local/cargo/bin/rustc fallback wrapper (non-arm64 aarch64 linker)    │  │
 #  │ 3c COPY --from=cad-venv /usr/local/cad-venv /usr/local/cad-venv  ◄───────────┘  │
 #  │ 3d COPY --from=blender /out/opt/ /opt/ + /out/usr/local/bin/ /usr/local/bin/    │
-#  │    (3b + 3c + 3d sit ABOVE package.json so alphaclaw bumps reuse all three)     │
+#  │ 3e COPY --from=hw-sim /opt/{uv-python,uv-tools,ghw-venv-sim} +                  │
+#  │       /out/usr/local/bin/ (ato)                                                 │
+#  │    (3b + 3c + 3d + 3e sit ABOVE package.json so alphaclaw bumps reuse all four) │
 #  │ 4 COPY package.json; npm install            UNCHANGED                           │
 #  │ 5 shims (/usr/bin/{openclaw,alphaclaw,claude,rustc,cargo,cad-python},           │
 #  │    /usr/local/bin/cad-python wrapper, /usr/local/bin/{openclaw,alphaclaw})      │
@@ -76,7 +89,8 @@
 #  │   RUN . /etc/baked-tools.env; every tool --version == pin +                     │
 #  │       rustc host + aarch64 cross-compile ELF smoke + cad-python STEP/STL/       │
 #  │       SVG/DXF + trimesh smoke + kicad-cli ERC/STEP + blender Cycles CPU/OIDN    │
-#  │       PNG render smoke (fails the build)                                        │
+#  │       PNG render + Tier-2 solvers (ngspice, gmsh, ccx, atlc, verilator, yosys,  │
+#  │       rsvg-convert) + ato + /opt/ghw-venv-sim (skrf) smokes (fails the build)   │
 #  │ 7 COPY start.sh, failure-server.js; ENV PATH/TMPDIR…; mkdir /data/tmp;
 #  │   EXPOSE 3000; ENTRYPOINT tini -g; CMD /start.sh   UNCHANGED
 #  └─────────────────────────────────────────────────────────────────────────────────┘
@@ -96,7 +110,8 @@ RUN set -eu; \
     grep '^PG_MAJOR=' /baked-tools.env > /pg.env; test -s /pg.env; \
     grep '^KICAD_MAJOR=' /baked-tools.env > /kicad.env; test -s /kicad.env; \
     grep -E '^(CADQUERY|TRIMESH|NUMPY)_VERSION=' /baked-tools.env > /cad.env; test -s /cad.env; \
-    grep '^BLENDER_' /baked-tools.env > /blender.env; test -s /blender.env
+    grep '^BLENDER_' /baked-tools.env > /blender.env; test -s /blender.env; \
+    grep -E '^(UV|ATOPILE|SCIKIT_RF)_VERSION=' /baked-tools.env > /hw-sim.env; test -s /hw-sim.env
 
 # --- stage tools: download + checksum-verify the static release binaries (build tooling stays here)
 FROM node:24-bookworm-slim AS tools
@@ -213,6 +228,41 @@ RUN set -eu; \
     fi; \
     rm -f /blender.env
 
+# --- stage uv-bin: digest-pinned multi-arch uv binary (build-only; never copied
+# into the final runtime image).
+FROM ghcr.io/astral-sh/uv:0.13.4@sha256:9f130421e930bfbdc563c00740466603f8723158e90297d07957c2294640262b AS uv-bin
+
+# --- stage hw-sim: container-scoped atopile CLI (/opt/uv-tools + /opt/uv-python,
+# exposed via /usr/local/bin/ato) and isolated simulation Python 3.12 venv
+# (/opt/ghw-venv-sim, hash-locked wheel-only 7-package scikit-rf closure from
+# sim-requirements.txt). Both live under /opt (never /data or /root), uv and its
+# cache stay build-only, and keying only on /hw-sim.env + sim-requirements.txt
+# lets unrelated tool or alphaclaw pin bumps reuse this cached layer.
+FROM node:24-bookworm-slim AS hw-sim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=uv-bin /uv /usr/local/bin/uv
+COPY --from=pins /hw-sim.env /hw-sim.env
+COPY sim-requirements.txt /sim-requirements.txt
+RUN set -eu; \
+    . /hw-sim.env; \
+    test "$(uv --version | cut -d' ' -f2)" = "${UV_VERSION}"; \
+    work="$(mktemp -d)"; \
+    export UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/out/usr/local/bin UV_CACHE_DIR="$work/uv-cache" ATO_TELEMETRY=0; \
+    mkdir -p /out/usr/local/bin; \
+    uv tool install --no-cache --python 3.12 "atopile==${ATOPILE_VERSION}"; \
+    /opt/uv-tools/atopile/bin/python -c 'import pathlib, py_compile; p = pathlib.Path("/opt/uv-tools/atopile/lib/python3.12/site-packages/atopile/telemetry.py"); src = p.read_text(encoding="utf-8"); old = "def load_telemetry_setting() -> dict:\n    atopile_home = Path.home() / \".atopile\"\n    atopile_yaml = atopile_home / \"telemetry.yaml\"\n\n    if not atopile_yaml.exists():\n        atopile_home.mkdir(parents=True, exist_ok=True)\n        with atopile_yaml.open(\"w\") as f:\n            yaml = YAML()\n            yaml.dump({\"telemetry\": True}, f)\n        return True\n\n    with atopile_yaml.open() as f:\n        yaml = YAML()\n        config = yaml.load(f)\n        return config.get(\"telemetry\", True)\n"; new = "def load_telemetry_setting() -> bool:\n    import os\n    val = os.environ.get(\"ATO_TELEMETRY\", \"0\").strip().lower()\n    if val not in (\"1\", \"true\", \"yes\", \"on\"):\n        return False\n    atopile_home = Path.home() / \".atopile\"\n    atopile_yaml = atopile_home / \"telemetry.yaml\"\n    if not atopile_yaml.exists():\n        return False\n    with atopile_yaml.open() as f:\n        yaml = YAML()\n        config = yaml.load(f) or {}\n        return bool(config.get(\"telemetry\", False))\n"; assert src.count(old) == 1, "atopile telemetry.py format changed"; p.write_text(src.replace(old, new, 1), encoding="utf-8"); py_compile.compile(str(p), doraise=True)'; \
+    env -i HOME="$work/ato-home" PYTHONDONTWRITEBYTECODE=1 /opt/uv-tools/atopile/bin/python -c 'import atopile.telemetry as t; assert t.load_telemetry_setting() is False'; \
+    test ! -e "$work/ato-home/.atopile/telemetry.yaml"; \
+    rm -f /out/usr/local/bin/ato; \
+    printf '%s\n' '#!/bin/sh' 'export ATO_NON_INTERACTIVE="${ATO_NON_INTERACTIVE:-1}"' 'export ATO_TELEMETRY="${ATO_TELEMETRY:-0}"' 'exec /opt/uv-tools/atopile/bin/ato "$@"' > /out/usr/local/bin/ato; \
+    chmod 755 /out/usr/local/bin/ato; \
+    uv venv --python 3.12 /opt/ghw-venv-sim; \
+    uv pip install --no-cache --python /opt/ghw-venv-sim/bin/python --only-binary :all: --require-hashes --no-deps -r /sim-requirements.txt; \
+    uv pip check --python /opt/ghw-venv-sim/bin/python; \
+    PYTHONDONTWRITEBYTECODE=1 SCIKIT_RF_VERSION="$SCIKIT_RF_VERSION" /opt/ghw-venv-sim/bin/python -c 'import importlib.metadata as m, os, skrf; dists = sorted(m.distributions(), key=lambda d: d.metadata["Name"].lower()); assert len(dists) == 7, [(d.metadata["Name"], d.version) for d in dists]; assert skrf.__version__ == os.environ["SCIKIT_RF_VERSION"], skrf.__version__'; \
+    chmod -R a+rX,go-w /opt/uv-python /opt/uv-tools /opt/ghw-venv-sim; \
+    rm -rf "$work" /hw-sim.env /sim-requirements.txt
+
 # --- final image
 FROM node:24-bookworm-slim
 
@@ -260,6 +310,10 @@ RUN apt-get update && apt-get install -y git curl procps python3 make g++ cron t
 # bookworm ships KiCad 6.0.11 without kicad-cli; targeting kicad/<codename>-backports
 # upgrades zero base packages and --no-install-recommends omits kicad-libraries,
 # kicad-demos, kicad-packages3d, and kicad-doc-*.
+# ngspice, gmsh, calculix-ccx (ccx), atlc, verilator, yosys, and librsvg2-bin
+# (rsvg-convert) provide Tier-2 offline SPICE, 3D tetrahedral meshing/FEA, 2D EM
+# transmission-line solving, RTL lint/synthesis, and SVG rasterization alongside
+# poppler-utils without pulling systemd.
 # The base is node:24-bookworm-slim, not node:24-slim: a move of the floating tag to
 # a newer Debian would rename several of these packages (the t64 transition) and
 # break every deploy build at once.
@@ -273,7 +327,7 @@ RUN set -eu; \
     . /opt/pg.env; \
     . /opt/kicad.env; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates openssl gpg jq git-lfs psmisc util-linux poppler-utils tesseract-ocr tesseract-ocr-eng fontconfig fonts-noto-cjk ffmpeg zstd unzip zip xz-utils sqlite3 ripgrep imagemagick libatk1.0-0 libatk-bridge2.0-0 libcups2 libxcomposite1 libxdamage1 libatspi2.0-0 libnss3 libnspr4 libgbm1 libxkbcommon0 libxrandr2 libasound2 libpango-1.0-0 libcairo2 pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev libgl1 libglu1-mesa libxrender1 dbus-x11 libegl1 libglib2.0-0 libx11-6 libxi6 libxxf86vm1 libxfixes3 libsm6 libice6 libxext6 xvfb xauth x11-utils x11-xkb-utils xfonts-utils; \
+    apt-get install -y --no-install-recommends ca-certificates openssl gpg jq git-lfs psmisc util-linux poppler-utils tesseract-ocr tesseract-ocr-eng fontconfig fonts-noto-cjk ffmpeg zstd unzip zip xz-utils sqlite3 ripgrep imagemagick libatk1.0-0 libatk-bridge2.0-0 libcups2 libxcomposite1 libxdamage1 libatspi2.0-0 libnss3 libnspr4 libgbm1 libxkbcommon0 libxrandr2 libasound2 libpango-1.0-0 libcairo2 pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev libgl1 libglu1-mesa libxrender1 dbus-x11 libegl1 libglib2.0-0 libx11-6 libxi6 libxxf86vm1 libxfixes3 libsm6 libice6 libxext6 ngspice gmsh calculix-ccx atlc verilator yosys librsvg2-bin xvfb xauth x11-utils x11-xkb-utils xfonts-utils; \
     arch="$(dpkg --print-architecture)"; \
     if [ "$arch" != "arm64" ]; then \
       apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross; \
@@ -311,6 +365,14 @@ RUN set -eu; \
     libclang_found=0; for f in /usr/lib/llvm-*/lib/libclang.so /usr/lib/*/libclang*.so; do if [ -r "$f" ]; then libclang_found=1; break; fi; done; test "$libclang_found" -eq 1; \
     dpkg-query -W pkg-config libudev-dev libusb-1.0-0-dev cmake clang libclang-dev libgl1 libglu1-mesa libxrender1; \
     dpkg-query -W dbus-x11 libegl1 libgl1 libglu1-mesa libglib2.0-0 libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 libxext6; \
+    ngspice --version | grep -q 'ngspice'; \
+    gmsh --version; \
+    ccx -v | grep -q 'Version'; \
+    atlc -v 2>&1 | grep -q 'atlc '; \
+    verilator --version; \
+    yosys -V; \
+    rsvg-convert --version; \
+    dpkg-query -W ngspice gmsh calculix-ccx atlc verilator yosys librsvg2-bin poppler-utils; \
     if [ "$arch" != "arm64" ]; then \
       aarch64-linux-gnu-gcc --version; \
       dpkg-query -W gcc-aarch64-linux-gnu libc6-dev-arm64-cross; \
@@ -422,6 +484,15 @@ COPY --from=cad-venv /usr/local/cad-venv /usr/local/cad-venv
 COPY --from=blender /out/opt/ /opt/
 COPY --from=blender /out/usr/local/bin/ /usr/local/bin/
 
+# Container-scoped atopile CLI (/opt/uv-tools + /opt/uv-python, wrapped at
+# /usr/local/bin/ato with headless/no-telemetry defaults) and isolated simulation Python 3.12 venv (/opt/ghw-venv-sim,
+# hash-locked 7-package scikit-rf closure). Sits above COPY package.json so
+# frequent alphaclaw pin bumps reuse these layers from cache.
+COPY --from=hw-sim /opt/uv-python /opt/uv-python
+COPY --from=hw-sim /opt/uv-tools /opt/uv-tools
+COPY --from=hw-sim /opt/ghw-venv-sim /opt/ghw-venv-sim
+COPY --from=hw-sim /out/usr/local/bin/ /usr/local/bin/
+
 WORKDIR /app
 
 COPY package.json ./
@@ -501,6 +572,32 @@ RUN set -eu; \
       OUT_PNG="$scratch/cycles.png" blender --background --factory-startup --python-expr 'import bpy, os; s = bpy.context.scene; s.render.engine = "CYCLES"; s.cycles.device = "CPU"; s.cycles.samples = 2; s.cycles.use_denoising = True; s.render.resolution_x = 64; s.render.resolution_y = 64; s.render.image_settings.file_format = "PNG"; s.render.filepath = os.environ["OUT_PNG"]; bpy.ops.render.render(write_still=True)'; \
       node -e 'const b = require("node:fs").readFileSync(process.argv[1]); if (b.length < 100 || b[0]!==0x89 || b[1]!==0x50 || b[2]!==0x4e || b[3]!==0x47) process.exit(1);' "$scratch/cycles.png"; \
     fi; \
+    printf 'Divider\nV1 in 0 DC 10\nR1 in out 1k\nR2 out 0 1k\n.op\n.end\n' > "$scratch/div.cir"; \
+    ngspice -b "$scratch/div.cir" | grep -qE 'out[[:space:]]+5\.000000e\+00'; \
+    printf 'SetFactory("OpenCASCADE");\nBox(1) = {0, 0, 0, 1, 1, 1};\nMesh.CharacteristicLengthMax = 0.5;\n' > "$scratch/box.geo"; \
+    gmsh -3 "$scratch/box.geo" -o "$scratch/box.msh" -v 1; \
+    grep -qF '$Nodes' "$scratch/box.msh"; grep -qF '$Elements' "$scratch/box.msh"; \
+    printf '*NODE, NSET=NALL\n1,0,0,0\n2,1,0,0\n3,1,1,0\n4,0,1,0\n5,0,0,1\n6,1,0,1\n7,1,1,1\n8,0,1,1\n*ELEMENT, TYPE=C3D8, ELSET=EALL\n1,1,2,3,4,5,6,7,8\n*MATERIAL, NAME=STEEL\n*ELASTIC\n210000.0,0.3\n*SOLID SECTION, ELSET=EALL, MATERIAL=STEEL\n*BOUNDARY\n1,1,3\n2,2,3\n3,3,3\n4,1,1\n4,3,3\n*STEP\n*STATIC\n*CLOAD\n5,3,100.0\n6,3,100.0\n7,3,100.0\n8,3,100.0\n*NODE PRINT, NSET=NALL\nU\n*END STEP\n' > "$scratch/cube.inp"; \
+    (cd "$scratch" && ccx -i cube >/dev/null); \
+    grep -q 'displacements' "$scratch/cube.dat"; \
+    python3 -c 'import struct, sys; w=h=32; s=((w*3+3)//4)*4; img=bytearray(s*h); [img.__setitem__(slice(y*s+x*3,y*s+x*3+3), bytes((0,255,0) if x<4 or x>=w-4 or y<4 or y>=h-4 else ((0,0,255) if 12<=x<20 and 12<=y<20 else (255,255,255)))) for y in range(h) for x in range(w)]; open(sys.argv[1],"wb").write(struct.pack("<2sIHHI",b"BM",54+len(img),0,0,54)+struct.pack("<IIIHHIIIIII",40,w,h,1,24,0,len(img),2835,2835,0,0)+img)' "$scratch/coax.bmp"; \
+    atlc -S "$scratch/coax.bmp" | grep -q 'Zo='; \
+    printf 'module inv(input wire a, output wire y); assign y = ~a; endmodule\n' > "$scratch/inv.v"; \
+    verilator --lint-only "$scratch/inv.v"; \
+    yosys -p "read_verilog $scratch/inv.v; synth -top inv; stat" | grep -qE 'Number of cells:[[:space:]]*1'; \
+    printf '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="blue"/></svg>\n' > "$scratch/box.svg"; \
+    rsvg-convert "$scratch/box.svg" -o "$scratch/box.png"; \
+    node -e 'const b = require("node:fs").readFileSync(process.argv[1]); if (b.length < 50 || b[0]!==0x89 || b[1]!==0x50 || b[2]!==0x4e || b[3]!==0x47) process.exit(1);' "$scratch/box.png"; \
+    test -x /usr/local/bin/ato && test ! -L /usr/local/bin/ato; \
+    test "$(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$scratch/home" PYTHONDONTWRITEBYTECODE=1 ato --version)" = "ato, version ${ATOPILE_VERSION}"; \
+    mkdir -p "$scratch/ato-proj/elec/src"; \
+    printf 'ato-version: ^0.2.0\nbuilds:\n  default:\n    entry: elec/src/smoke.ato:App\n' > "$scratch/ato-proj/ato.yaml"; \
+    printf 'component Resistor:\n    footprint = "R0402"\n    signal a\n    signal b\nmodule App:\n    r = new Resistor\n' > "$scratch/ato-proj/elec/src/smoke.ato"; \
+    (cd "$scratch/ato-proj" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$scratch/home" PYTHONDONTWRITEBYTECODE=1 ato build </dev/null >/dev/null); \
+    test -s "$scratch/ato-proj/build/default.net" && test -s "$scratch/ato-proj/build/manifest.json"; \
+    env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$scratch/home" PYTHONDONTWRITEBYTECODE=1 /opt/uv-tools/atopile/bin/python -c 'import atopile.telemetry as t; assert t.load_telemetry_setting() is False'; \
+    test ! -e "$scratch/home/.atopile/telemetry.yaml"; \
+    env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$scratch/home" PYTHONDONTWRITEBYTECODE=1 SCIKIT_RF_VERSION="$SCIKIT_RF_VERSION" /opt/ghw-venv-sim/bin/python -c 'import importlib.metadata as m, os, numpy as np, skrf; dists = sorted(m.distributions(), key=lambda d: d.metadata["Name"].lower()); assert len(dists) == 7, [(d.metadata["Name"], d.version) for d in dists]; assert skrf.__version__ == os.environ["SCIKIT_RF_VERSION"], skrf.__version__; f = skrf.Frequency(1, 10, 5, "GHz"); s = np.zeros((5, 2, 2), dtype=complex); s[:, 0, 1] = s[:, 1, 0] = 1.0; n = skrf.Network(frequency=f, s=s, z0=50); assert np.allclose(np.abs((n ** n).s[:, 1, 0]), 1.0)'; \
     rm -rf "$scratch" /usr/local/cargo/.global-cache /usr/local/cargo/.package-cache /usr/local/cargo/.package-cache-mutate; \
     test "$(ls -A /usr/local/cargo | LC_ALL=C sort)" = "$cargo_before"
 
@@ -521,6 +618,8 @@ ENV ALPHACLAW_ROOT_DIR=/data
 # /usr/local/rustup.
 ENV GH_CONFIG_DIR=/data/.config/gh
 ENV ALPHACLAW_GATEWAY_ENV_PASSTHROUGH=GH_CONFIG_DIR,RUSTUP_HOME,CARGO_HOME
+ENV ATO_NON_INTERACTIVE=1
+ENV ATO_TELEMETRY=0
 
 # Route temp onto the persistent disk instead of the container's ephemeral /tmp.
 # OpenClaw is migrating hardcoded /tmp callsites to TMPDIR-aware APIs; any code
