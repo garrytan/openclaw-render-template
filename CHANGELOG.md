@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.77] - 2026-12-13
+
+### Changed
+- AlphaClaw is pinned to v0.10.396 (`292e2353`), staying on OpenClaw `2026.12.4` and `node:24-bookworm-slim` with no SQLite schema migration from `2.0.0.76`. The previous pin was v0.10.390 (`0b24cdbc`).
+- Brings in AlphaClaw v0.10.391 through v0.10.396:
+  - Retires the legacy `/tmp/openclaw/session-archive-read-cache` symlink on OpenClaw `2026.11.10+`, safely cleans up legacy cache files, and clears OpenClaw Doctor's symlink-refusal warning while preserving older-pin rollback behavior (v0.10.391).
+  - Adds `openai/gpt-6.3-astra` usage pricing, Setup UI model catalog labels, and Codex OAuth allowlist support (v0.10.392).
+  - Scopes failed channel-creation rollbacks to only the `.env` keys, account entries, plugin entries, and bindings written by that failed attempt, and serializes concurrent channel, Envars, and Telegram group writes without deadlock (v0.10.393).
+  - Fails closed (`503 config_unreadable`) when onboarding cannot read an existing `.env` file instead of overwriting existing settings (v0.10.394).
+  - Stops quiet-mode memory growth-trend and orphan recovery DM spam and deduplicates transient startup MCP server failure alerts while keeping all critical alerts and actionable `HTTP 401`/`403` auth/permission errors immediate (v0.10.395).
+  - Defaults gateway restarts to idle-queued deferral (10-minute quiet window across active lanes after zero active work), coalesces duplicate restart requests with idempotent receipts and a spawn-verified cooldown, adds honest 4-part caller/executor attribution, and adds Setup UI queue and explicit override controls (v0.10.396).
+- Updates `package-lock.json` to match AlphaClaw v0.10.396 (`openclaw@2026.12.4`, root `express@4.22.3`, `tar@8.0.5`, zero `overrides`).
+
 ## [2.0.0.76] - 2026-12-10
 
 ### Added
