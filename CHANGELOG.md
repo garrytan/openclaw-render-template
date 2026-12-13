@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.78] - 2026-12-13
+
+### Changed
+- Updates baked Tailscale (`tailscale` and `tailscaled`) from `1.106.4` to `1.106.5`, with `amd64` and `arm64` SHA-256 checksums verified against the official `pkgs.tailscale.com/stable/` `.sha256` sidecars in `baked-tools.env`. Upstream `1.106.5` fixes a connector routing bug that could bypass Tailnet Lock signing checks and reports `"LastProtocol": "wg-v1-ts-pqh-v1"` in `tailscale status --json` after post-quantum ML-KEM-768 sessions end.
+- Preserves `/etc/tailscale/syspolicy.json` (`{"InstallUpdates": "never"}`, mode `0644`) so `tailscaled` never self-updates inside the container image.
+- Keeps AlphaClaw pinned at v0.10.396 (`292e2353`) on OpenClaw `2026.12.4`, root `express@4.22.3`, `tar@8.0.5`, zero `overrides`, all Tier-2 solvers, and `node:24-bookworm-slim`, with `render.yaml` and `start.sh` unchanged and no data migration.
+
 ## [2.0.0.77] - 2026-12-13
 
 ### Changed
