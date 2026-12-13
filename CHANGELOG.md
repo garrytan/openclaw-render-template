@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.79] - 2026-12-13
+
+### Changed
+- AlphaClaw is pinned to v0.10.406 (`252fa099`), staying on OpenClaw `2026.12.4`, `node:24-bookworm-slim`, and `2.0.0.78`'s baked Tailscale `1.106.5` + `/etc/tailscale/syspolicy.json` (`InstallUpdates: never`), with no SQLite schema migration from `2.0.0.78`. The previous pin was v0.10.396 (`292e2353`).
+- Brings in AlphaClaw v0.10.397 through v0.10.406:
+  - Serializes overlapping first-run onboarding and import-apply submissions with an in-process admission lock, returning `409 onboarding_in_progress` instead of running setup twice or overwriting model selection (v0.10.397).
+  - Prevents background cron updates and cross-session deliveries mirrored into a human Telegram topic from stalling deferred idle gateway restarts past the quiet window while keeping active human turns and ambiguous transcripts blocking (v0.10.398).
+  - Fixes stale `api-cache` reads and overlapping probe races in `useSavedSetting` and `markCacheStale` so saved toggles and Home channel account lists refresh reliably after mutations (v0.10.399).
+  - Cancels pending Chat sends stopped during cold session-policy lookup before dispatch and scopes late orphan cleanup `chat.abort` calls to the stopped `runId` so active follow-up messages are never aborted (v0.10.400).
+  - Serializes background Claude Code rescue death-screen cleanup under the lifecycle lock and re-verifies session identity and live pane PID before `tmux.killSession` so stale cleanup cannot kill a replacement rescue session (v0.10.401).
+  - Makes partial webhook deletion retryable when transform-directory removal hits a temporary lock (completing OAuth, ingress, log cleanup, and git sync with a scoped `cleanupToken`) and returns `503 config_unreadable` on webhook writes when `openclaw.json` cannot be parsed (v0.10.402).
+  - Compacts AlphaClaw's managed bootstrap rules (`hooks/bootstrap/AGENTS.md`) by roughly 1,350–1,405 characters across default and full-featured installs without weakening any safety, git, relay, cron, webhook, or admin rule, backed by tightened size regression caps (v0.10.403).
+  - Fences onboarded startup gateway launches against lifecycle lease expiry and server shutdown across port probes, pre-launch sweeps, and detached spawn boundaries so a superseded or shutting-down boot never launches a competing gateway (v0.10.404).
+  - Snapshots per-reason restart revisions and preserves pending cross-process CLI restart flags across restart completion and recovery so same-code setting edits or CLI flags arriving mid-restart are never dropped (v0.10.405).
+  - Eliminates ephemeral port collisions and silent startup timeouts in the gateway-reap end-to-end test by probing free ports below Linux's ephemeral range and surfacing child exit diagnostics (v0.10.406).
+- Updates `package-lock.json` to match AlphaClaw v0.10.406 (`openclaw@2026.12.4`, root `express@4.22.3`, `tar@8.0.5`, zero `overrides`), preserving `Dockerfile`, `baked-tools.env`, `render.yaml`, `start.sh`, and all Tier-2 solvers unchanged.
+
 ## [2.0.0.78] - 2026-12-13
 
 ### Changed
