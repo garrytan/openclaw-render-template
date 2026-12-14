@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.80] - 2026-12-14
+
+### Changed
+- AlphaClaw is pinned to v0.10.410 (`f5bbc44e`), staying on OpenClaw `2026.12.4`, `node:24-bookworm-slim`, and `v2.0.0.78`/`v2.0.0.79`'s baked Tailscale `1.106.5` + `/etc/tailscale/syspolicy.json` (`InstallUpdates: never`), with no SQLite schema migration from `v2.0.0.79`. The previous pin was v0.10.406 (`252fa099`).
+- Brings in AlphaClaw v0.10.407 through v0.10.410:
+  - Threads operation abort signals and deadlines through Doctor fix lock-recovery and OpenClaw CLI helpers so cancelled Doctor runs or server shutdowns skip `recover-lock --confirm` and reap active lock-recovery process groups cleanly (v0.10.407, `#563`, `GST-6815`).
+  - Rate-limits and coalesces identical repeated `mcp_server_failed` watchdog DB inserts per MCP server over a bounded 5-minute window (persisting across flaps) while preserving first failures, changed error reasons, alerts, and live `/api/box/mcp` counters (v0.10.408, `#564`).
+  - Forwards the managed child's cold-boot spawn timestamp (`launchedAt`) with identity fencing across `watchdog_repair` recovery so configuration edits saved during recovery boot keep their pending restart reminder (v0.10.409, `#565`).
+  - Attributes OpenClaw `2026.12.4` scheduled topic automation steps (`cron_execution`, `cron`, `cron_failure_repair`) in `lib/server/gateway-activity.js` with non-empty execution `runId` tracking and bounded prefix expansion so recurring topic automations stop starving deferred idle gateway restarts while genuine human turns and active runs continue to fail closed (v0.10.410, `#566`, `GST-6851`).
+- Updates `package-lock.json` to match AlphaClaw v0.10.410 (`openclaw@2026.12.4`, root `express@4.22.3`, `tar@8.0.5`, zero `overrides`), preserving `Dockerfile`, `baked-tools.env`, `render.yaml`, `start.sh`, and all Tier-2 solvers unchanged.
+
 ## [2.0.0.79] - 2026-12-13
 
 ### Changed
