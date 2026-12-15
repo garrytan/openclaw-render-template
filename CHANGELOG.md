@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.81] - 2026-12-15
+
+### Fixed
+- **Isolate CI package installs to official Ubuntu sources:** Scope both `apt-get update` and `apt-get install --no-install-recommends` steps in `.github/workflows/test.yml` (`unit-contract` and `e2e`) to official Ubuntu apt sources (`/etc/apt/sources.list.d/ubuntu.sources` or an active `/etc/apt/sources.list` with `-o Dir::Etc::sourceparts=-` and `-o APT::Get::List-Cleanup=0`) so third-party runner repository outages cannot break CI.
+- **Lock in CI apt-source isolation with a contract test:** Verify both workflow steps stay scoped to official Ubuntu sources and continue installing `shellcheck`, `bats`, and `tmux`, keeping `Dockerfile`, `package.json`, `package-lock.json`, `render.yaml`, `start.sh`, and baked-tool pins unchanged.
+
 ## [2.0.0.80] - 2026-12-14
 
 ### Changed
