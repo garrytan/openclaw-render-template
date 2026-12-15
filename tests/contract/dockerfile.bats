@@ -65,6 +65,52 @@ setup() {
   grep -Eq 'apt-get install[^&]* tmux( |$)' "$REPO/.github/workflows/test.yml"
 }
 
+@test "CI workflow: scopes every apt-get update/install step to official Ubuntu sources" {
+  # Third-party apt repositories preinstalled on ubuntu-latest runners (such as
+  # packages.microsoft.com) can return 403 and break CI unrelated to this repo.
+  # Every apt-get update/install step in .github/workflows/ must scope strictly
+  # to official Ubuntu sources via Dir::Etc::sourcelist + Dir::Etc::sourceparts=-.
+  local wf="$REPO/.github/workflows/test.yml"
+  local code step_name expected_pkgs block line other other_code
+  code=$(grep -vE '^[[:space:]]*#' "$wf")
+  [ "$(grep -cE 'apt-get update( |$)' <<<"$code")" -eq 2 ]
+  [ "$(grep -cE 'apt-get install( |$)' <<<"$code")" -eq 2 ]
+
+  for step_name in "Install shellcheck + bats + tmux" "Install bats"; do
+    case "$step_name" in
+      "Install shellcheck + bats + tmux") expected_pkgs="shellcheck bats tmux" ;;
+      "Install bats") expected_pkgs="bats" ;;
+    esac
+    block=$(awk -v s="- name: $step_name" '
+      { trimmed = $0; sub(/^[[:space:]]+/, "", trimmed) }
+      trimmed == s { in_step=1; next }
+      in_step && /^[[:space:]]*- (name|uses):/ { exit }
+      in_step && /^  [a-z0-9_-]+:$/ { exit }
+      in_step { print }
+    ' "$wf" | grep -vE '^[[:space:]]*#')
+    [ -n "$block" ]
+    grep -qF 'set -euo pipefail' <<<"$block"
+    grep -qF 'Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources' <<<"$block"
+    grep -qF 'Dir::Etc::sourcelist=/etc/apt/sources.list ' <<<"$block"
+    [ "$(grep -cF -- '-o Dir::Etc::sourceparts=-' <<<"$block")" -eq 2 ]
+    grep -qF -- '-o APT::Get::List-Cleanup=0' <<<"$block"
+    grep -qF -- '--no-install-recommends' <<<"$block"
+    grep -qF 'apt-get update' <<<"$block"
+    grep -Eq "apt-get install[^&]* ${expected_pkgs}( |$)" <<<"$block"
+    while IFS= read -r line; do
+      [[ "$line" == *'${apt_opts[@]+"${apt_opts[@]}"}'* ]] || { echo "unscoped apt-get line in $step_name: $line"; false; }
+    done < <(grep -E 'apt-get (update|install)( |$)' <<<"$block")
+  done
+
+  for other in "$REPO"/.github/workflows/*.yml "$REPO"/.github/workflows/*.yaml; do
+    [ -e "$other" ] || continue
+    [ "$other" = "$wf" ] && continue
+    other_code=$(grep -vE '^[[:space:]]*#' "$other")
+    run grep -E 'apt-get (update|install)( |$)' <<<"$other_code"
+    [ "$status" -ne 0 ]
+  done
+}
+
 @test "Dockerfile: pins @anthropic-ai/claude-code to an exact version" {
   # Unpinned, this install floats to latest whenever an earlier layer changes
   # (e.g. an apt edit), silently shipping an unreviewed claude-code — the same

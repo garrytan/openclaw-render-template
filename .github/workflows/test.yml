@@ -20,7 +20,19 @@ jobs:
       - name: Install shellcheck + bats + tmux
         # tmux is explicit, never assumed from the runner image — without it
         # the rescue-session survival test skips and CI goes green unproven.
-        run: sudo apt-get update && sudo apt-get install -y shellcheck bats tmux
+        # Scope apt-get strictly to official Ubuntu sources so broken
+        # third-party runner repositories (such as packages.microsoft.com
+        # returning 403 on ubuntu-latest) never break CI.
+        run: |
+          set -euo pipefail
+          apt_opts=()
+          if [ -s /etc/apt/sources.list.d/ubuntu.sources ]; then
+            apt_opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          elif [ -s /etc/apt/sources.list ] && grep -qE '^[[:space:]]*deb[[:space:]]' /etc/apt/sources.list; then
+            apt_opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts=-)
+          fi
+          sudo apt-get update -qq -o APT::Get::List-Cleanup=0 ${apt_opts[@]+"${apt_opts[@]}"}
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ${apt_opts[@]+"${apt_opts[@]}"} shellcheck bats tmux
       - name: Unit tests
         run: npm run test:unit
       - name: Contract tests
@@ -35,6 +47,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install bats
-        run: sudo apt-get update && sudo apt-get install -y bats
+        # Scope apt-get strictly to official Ubuntu sources so broken
+        # third-party runner repositories never break CI.
+        run: |
+          set -euo pipefail
+          apt_opts=()
+          if [ -s /etc/apt/sources.list.d/ubuntu.sources ]; then
+            apt_opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          elif [ -s /etc/apt/sources.list ] && grep -qE '^[[:space:]]*deb[[:space:]]' /etc/apt/sources.list; then
+            apt_opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts=-)
+          fi
+          sudo apt-get update -qq -o APT::Get::List-Cleanup=0 ${apt_opts[@]+"${apt_opts[@]}"}
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ${apt_opts[@]+"${apt_opts[@]}"} bats
       - name: Docker e2e
         run: npm run test:e2e
