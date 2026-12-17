@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.82] - 2026-12-17
+
+### Changed
+- AlphaClaw is pinned to v0.10.417 (`07df961d`), staying on OpenClaw `2026.12.4`, `node:24-bookworm-slim`, and `v2.0.0.78`/`v2.0.0.80`'s baked Tailscale `1.106.5` + `/etc/tailscale/syspolicy.json` (`InstallUpdates: never`), with no SQLite schema migration from `v2.0.0.81`. The previous pin was v0.10.410 (`f5bbc44e`).
+- Brings in AlphaClaw v0.10.411 through v0.10.417:
+  - Adds the Agent Relay v2 peer-mailbox core client library, standalone CLI (`scripts/peer-mailbox-client.mjs`), and persistent runtime (`createPeerMailboxRuntime`) with Ed25519 signing, optional `e2ee_v1`, Standard Webhooks verification, mode-`0600` SQLite state storage, and SSE/safety-poll drain handling (v0.10.411–v0.10.412, `#568`–`#569`).
+  - Compares `.env`-loaded gateway keys against `<state dir>/.env` in stale-process scans so freshly restarted gateway workers are not flagged as missing keys loaded through `.env` (v0.10.413, `#570`).
+  - Raises the Doctor startup trace step limit (`kMaxTraceSteps` from `200` to `400`) and updates live auth-store and session-lifecycle probes for upcoming OpenClaw `2026.12.12+` compatibility while keeping `openclaw@2026.12.4` pinned (v0.10.414, `#571`).
+  - Scopes AlphaClaw's CI `zsh` apt install to official Ubuntu apt sources so third-party runner repository outages cannot break CI (v0.10.415, `#572`).
+  - Suppresses Telegram subagent-spawn acknowledgments for non-announcing collector fan-outs and for 60 seconds after a foreground Telegram reply in the same chat or forum topic without registering `message_sending`, preserving live draft streaming while leaving `ALPHACLAW_SUBAGENT_ACK` unset by default (v0.10.416, `#573`).
+  - Enables HTTPS browser MCP OAuth sign-in and callbacks through AlphaClaw's gateway proxy by preserving canonical HTTPS `Origin`/`Host` on authenticated Control UI HTTP/WS upgrades, routing `GET /oauth/provider/callback` and `GET /oauth/mcp/callback` to the gateway while keeping other `/oauth/:id` routes local, and hardening proxy origin and trusted-proxy peer boundary checks (v0.10.417, `#575`).
+- Updates `package-lock.json` to match AlphaClaw v0.10.417 (`openclaw@2026.12.4`, root `express@4.22.3`, `tar@8.0.5`, zero `overrides`), preserving `Dockerfile`, `baked-tools.env`, `render.yaml`, `start.sh`, and all Tier-2 solvers unchanged.
+
 ## [2.0.0.81] - 2026-12-15
 
 ### Fixed
