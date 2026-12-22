@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.83] - 2026-12-22
+
+AlphaClaw no longer freezes while it saves a long Agent Relay conversation to the brain. On v0.10.417 one archive pass could hold the server long enough for Render's `/health` check to fail and restart the box.
+
+### Changed
+- AlphaClaw is pinned to v0.10.421 (`34755c97`), an urgent build of v0.10.417 (`07df961d`) with only the freeze fix from `#584` added. It does **not** contain AlphaClaw v0.10.418, v0.10.419 or v0.10.420, or anything newer. Those come with a later release.
+- Saves long relay conversations in short slices so `/health` keeps answering. Shutting down in the middle of a save no longer leaves a cut-off page in the brain, and saved pages keep passwords hidden in two more cases (`#584`).
+- Stays on OpenClaw `2026.12.4`, `node:24-bookworm-slim`, and the baked Tailscale `1.106.5` + `/etc/tailscale/syspolicy.json` (`InstallUpdates: never`). No database is migrated, the relay's `archive.db` included.
+- Updates `package-lock.json` to match (`openclaw@2026.12.4`, root `express@4.22.3`, `tar@8.0.5`, zero `overrides`). `Dockerfile`, `baked-tools.env`, `render.yaml`, `start.sh` and all Tier-2 solvers are unchanged.
+
 ## [2.0.0.82] - 2026-12-17
 
 ### Changed
