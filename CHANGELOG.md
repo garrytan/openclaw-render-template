@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.84] - 2026-12-22
+
+A shutdown now tells OpenClaw to stop first, so turns that were running can be picked up again after the restart. Taking someone's Telegram access away is kept even when the gateway is offline, and opening the Setup UI no longer freezes AlphaClaw on a large box.
+
+### Changed
+- AlphaClaw is pinned to v0.10.431 (`dfbc98a1`), a commit on its `main` branch again. The previous pin, v0.10.421, was v0.10.417 plus the freeze fix from `#584`, so this brings in everything from v0.10.418 on:
+  - Restarts: OpenClaw gets the stop signal before anything else, AlphaClaw does less before OpenClaw may start, and the lost-turn notice waits for OpenClaw's own resume pass (v0.10.431, `#591`). A turn that would have ended within the old 7 to 10 second drain is now cut short and resumed by the next gateway instead.
+  - Setup UI: the workspace size, usage summary and file tree no longer block `/health`, and one log line names what was running after any freeze over a second (v0.10.431, `#591`).
+  - OpenClaw `2026.12.4`: startup checks, the model-not-found notice, topic names, unknown model prices and cron targets are read the way this version writes them (v0.10.431, `#591`).
+  - Telegram groups: removals are kept while the gateway is offline and a block stays until OpenClaw runs the new rule (v0.10.429, `#585`); one approval covers a group and its people (v0.10.424, `#579`); group names and search (v0.10.420, `#578`); activation under load (v0.10.419, `#577`).
+  - Browser sign-in for shared MCP servers returns to a page that is safe to refresh (v0.10.423, `#581`), Claude Opus 5.6 has a price and a catalog entry (v0.10.425, `#582`), and long environment variable names are shown in full (v0.10.418, `#576`).
+- v0.10.428 also adds a one-time step for read-only health permissions (`#589`). `start.sh` does not call it, so it does nothing here.
+- Stays on OpenClaw `2026.12.4`, `node:24-bookworm-slim`, and the baked Tailscale `1.106.5` + `/etc/tailscale/syspolicy.json` (`InstallUpdates: never`).
+- Updates `package-lock.json` to match (`openclaw@2026.12.4`, root `express@4.22.3`, `tar@8.0.5`, zero `overrides`). `Dockerfile`, `baked-tools.env`, `render.yaml`, `start.sh` and all Tier-2 solvers are unchanged.
+
 ## [2.0.0.83] - 2026-12-22
 
 AlphaClaw no longer freezes while it saves a long Agent Relay conversation to the brain. On v0.10.417 one archive pass could hold the server long enough for Render's `/health` check to fail and restart the box.
