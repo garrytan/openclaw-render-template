@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 AlphaClaw no longer freezes while it saves a long Agent Relay conversation to the brain. On v0.10.417 one archive pass could hold the server long enough for Render's `/health` check to fail and restart the box.
 
 ### Changed
-- AlphaClaw is pinned to v0.10.426 (`c11db729`), staying on OpenClaw `2026.12.4`, `node:24-bookworm-slim`, and the baked Tailscale `1.106.5` + `/etc/tailscale/syspolicy.json` (`InstallUpdates: never`). OpenClaw's own databases are not migrated. The relay's `archive.db` gains three nullable columns (`source_digest`, `pending_entries`, `saved_entries`). The previous pin was v0.10.417 (`07df961d`).
+- AlphaClaw is pinned to v0.10.426 (`5fc07b39`), staying on OpenClaw `2026.12.4`, `node:24-bookworm-slim`, and the baked Tailscale `1.106.5` + `/etc/tailscale/syspolicy.json` (`InstallUpdates: never`). No database is migrated, the relay's `archive.db` included. The previous pin was v0.10.417 (`07df961d`).
 - Brings in AlphaClaw v0.10.418 through v0.10.426 (v0.10.421 and v0.10.422 were never released):
   - Shows full environment variable names on the Setup UI's Environment page instead of cutting them off (v0.10.418, `#576`).
   - Applies Telegram group approvals at once while the agent is busy, shows whether each group's rule is live, and follows a group to its new ID when Telegram upgrades it to a supergroup (v0.10.419, `#577`).
@@ -17,7 +17,7 @@ AlphaClaw no longer freezes while it saves a long Agent Relay conversation to th
   - Sends a finished MCP OAuth sign-in to a page that is safe to refresh, and checks the callback route after each gateway start and every five minutes, with an alert when it breaks (v0.10.423, `#581`).
   - Approves a Telegram forum group and its trusted people, picked by name, in one confirmation. Telling the host about them is optional through `ALPHACLAW_TELEGRAM_HOST_CONSENT_HOOK`, which this template leaves unset. A directory file can also be imported to show group names; it never changes a rule (v0.10.424, `#579`).
   - Adds Claude Opus 5.6 to pricing, the model catalog, Drift Doctor and the model picker, with no change to any default model (v0.10.425, `#582`).
-  - Saves long relay conversations in short slices so `/health` keeps answering, and loses no message when a restart cuts a save short. The first pass after this update renders every saved part once more (v0.10.426, `#584`).
+  - Saves long relay conversations in short slices so `/health` keeps answering. This is the freeze fix only (v0.10.426, `#584`).
 - Updates `package-lock.json` to match (`openclaw@2026.12.4`, root `express@4.22.3`, `tar@8.0.5`, zero `overrides`). `Dockerfile`, `baked-tools.env`, `render.yaml`, `start.sh` and all Tier-2 solvers are unchanged.
 
 ## [2.0.0.82] - 2026-12-17
