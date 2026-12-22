@@ -16,7 +16,7 @@
     "test:all": "npm run test && npm run test:e2e"
   },
   "dependencies": {
-    "alphaclaw": "git+https://github.com/garrytan/alphaclaw.git#07df961df0763ff396d0f110f777afff3ef241cf"
+    "alphaclaw": "git+https://github.com/garrytan/alphaclaw.git#c11db7291884c12964d57faeb93f95eac5d14570"
   },
   "engines": {
     "node": ">=24.22.1 <25 || >=26.12.1"
