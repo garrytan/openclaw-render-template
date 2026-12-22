@@ -6,11 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [2.0.0.83] - 2026-12-22
 
-AlphaClaw no longer freezes while it saves a long Agent Relay conversation to the brain. On v0.10.417 one archive pass could hold the server long enough for Render's `/health` check to fail and restart the box. Taking someone's Telegram access away is also saved when the gateway is offline.
+AlphaClaw no longer freezes while it saves a long Agent Relay conversation to the brain. On v0.10.417 one archive pass could hold the server long enough for Render's `/health` check to fail and restart the box.
 
 ### Changed
-- AlphaClaw is pinned to v0.10.428 (`8fd61dfd`), staying on OpenClaw `2026.12.4`, `node:24-bookworm-slim`, and the baked Tailscale `1.106.5` + `/etc/tailscale/syspolicy.json` (`InstallUpdates: never`). No database is migrated, the relay's `archive.db` included. The previous pin was v0.10.417 (`07df961d`).
-- Brings in AlphaClaw v0.10.418 through v0.10.428 (v0.10.421, v0.10.422 and v0.10.427 were never released):
+- AlphaClaw is pinned to v0.10.426 (`0015e98f`), staying on OpenClaw `2026.12.4`, `node:24-bookworm-slim`, and the baked Tailscale `1.106.5` + `/etc/tailscale/syspolicy.json` (`InstallUpdates: never`). No database is migrated, the relay's `archive.db` included. The previous pin was v0.10.417 (`07df961d`).
+- Brings in AlphaClaw v0.10.418 through v0.10.426 (v0.10.421 and v0.10.422 were never released):
   - Shows full environment variable names on the Setup UI's Environment page instead of cutting them off (v0.10.418, `#576`).
   - Applies Telegram group approvals at once while the agent is busy, shows whether each group's rule is live, and follows a group to its new ID when Telegram upgrades it to a supergroup (v0.10.419, `#577`).
   - Shows Telegram's own group names on the Groups page, with the full ID, a copy button and one search field for names and IDs (v0.10.420, `#578`).
@@ -18,8 +18,10 @@ AlphaClaw no longer freezes while it saves a long Agent Relay conversation to th
   - Approves a Telegram forum group and its trusted people, picked by name, in one confirmation. Telling the host about them is optional through `ALPHACLAW_TELEGRAM_HOST_CONSENT_HOOK`, which this template leaves unset. A directory file can also be imported to show group names; it never changes a rule (v0.10.424, `#579`).
   - Adds Claude Opus 5.6 to pricing, the model catalog, Drift Doctor and the model picker, with no change to any default model (v0.10.425, `#582`).
   - Saves long relay conversations in short slices so `/health` keeps answering. Shutting down in the middle of a save no longer leaves a cut-off page in the brain, and saved pages keep passwords hidden in two more cases (v0.10.426, `#584`).
-  - Keeps a removal on the Telegram Groups page when the gateway is offline, and keeps ignoring a blocked group until OpenClaw is running the new rule saved for it (v0.10.428, `#585`).
 - Updates `package-lock.json` to match (`openclaw@2026.12.4`, root `express@4.22.3`, `tar@8.0.5`, zero `overrides`). `Dockerfile`, `baked-tools.env`, `render.yaml`, `start.sh` and all Tier-2 solvers are unchanged.
+
+### Known issues
+- Taking someone's Telegram access away on the Groups page fails when the gateway is offline, and they keep their access. The page shows the error; save it again once the gateway is running. v0.10.417 kept such a removal. Fixed in the next AlphaClaw release (`#585`).
 
 ## [2.0.0.82] - 2026-12-17
 
