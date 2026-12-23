@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.87] - 2026-12-23
+
+### Changed
+- AlphaClaw is pinned to v0.10.434 (`dd28f626`), from v0.10.433. Push checks use AlphaClaw's own credential helpers, and a required plugin has to come from where it was installed.
+- Stays on OpenClaw `2026.12.4` and the baked Tailscale `1.106.5`.
+- Updates `package-lock.json` to match. `Dockerfile`, `baked-tools.env`, `render.yaml` and `start.sh` are unchanged.
+
 ## [2.0.0.86] - 2026-12-23
 
 ### Changed
