@@ -4,7 +4,7 @@
 #  baked-tools.env (repo; the single pin source: versions, checksums, MONOLITH_REV, PG_MAJOR, KICAD_MAJOR, CAD*, BLENDER*, UV_VERSION, ATOPILE_VERSION, SCIKIT_RF_VERSION)
 #       │ COPY                                   │ COPY
 #       ▼                                        ▼
-#  ┌─ stage pins (node:24-bookworm-slim) ┐  ┌─ stage tools (node:24-bookworm-slim) ─────────────┐
+#  ┌─ stage pins (node:<pinned digest>) ─┐  ┌─ stage tools (node:<pinned digest>) ──────────────┐
 #  │ /monolith.env = MONOLITH_* lines     │  │ apt: ca-certificates curl unzip (build-only)      │
 #  │ /pg.env       = PG_MAJOR line        │  │ . baked-tools.env → arch case → dl() + sha*sum -c │
 #  │ /kicad.env    = KICAD_MAJOR line     │  │  → /out/usr/local/bin/{caddy,tailscale,tailscaled,│
@@ -18,13 +18,13 @@
 #  └──────┬─────────────┬───────────┬─────┴───────┬─────────────┐      │
 #         │/monolith.env│/pg,/kicad │ /cad.env    │ /blender.env│/hw-sim.env
 #         ▼             │           ▼             ▼             ▼      │
-#  ┌─ stage rust-toolchain (rust:<pinned digest>) ──┐  ┌─ stage cad-venv (node:24-bookworm-slim) ─┐
+#  ┌─ stage rust-toolchain (rust:<pinned digest>) ──┐  ┌─ stage cad-venv (node:<pinned digest>) ──┐
 #  │ minimal profile + aarch64-unknown-linux-gnu    │  │ apt: python3 python3-venv (build-only)   │
 #  │ /usr/local/{rustup,cargo} (chmod -R go-w)      │  │ pip --only-binary=:all: --require-hashes │
 #  └──────┬─────────────────────────────────────────┘  │   --no-deps -r cad-requirements.txt      │
 #         │ FROM rust-toolchain                        │   + pip check → /usr/local/cad-venv(go-w)│
 #         ▼                                            └──────────────────────────┬───────────────┘
-#  ┌─ stage monolith-build (FROM rust-toolchain) ────┐  ┌─ stage blender (node:24-bookworm-slim) ─┐
+#  ┌─ stage monolith-build (FROM rust-toolchain) ────┐  ┌─ stage blender (node:<pinned digest>) ──┐
 #  │ apt: perl make ; cargo install --git Y2Z/monolith│  │ apt: ca-certificates curl xz-utils      │
 #  │   --rev $MONOLITH_REV --locked → /opt/monolith  │  │ amd64: dl + sha256sum -c → /out/opt/    │
 #  └──────┬──────────────────────────────────────────┘  │   blender (go-w; GPU-only Cycles blobs  │
@@ -33,13 +33,13 @@
 #         │  │ build-only multi-arch uv binary (never copied to final)│                           │
 #         │  └─────────────────────────┬──────────────────────────────┘                           │
 #         │                            ▼                                                          │
-#         │  ┌─ stage hw-sim (node:24-bookworm-slim) ─────────────────────────────────────────┐   │
+#         │  ┌─ stage hw-sim (node:<pinned digest>) ──────────────────────────────────────────┐   │
 #         │  │ uv tool install --python 3.12 atopile==$ATOPILE_VERSION → /opt/uv-{python,tools}│  │
 #         │  │   + /out/usr/local/bin/ato; uv pip --only-binary :all: --require-hashes --no-deps│ │
 #         │  │   -r sim-requirements.txt → /opt/ghw-venv-sim (7-pkg scikit-rf closure, a+rX,go-w)││
 #         │  └──────────────────────────────────────────────┬─────────────────────────────────┘   │
 #         │                 │                               │                     │
-#  ┌─ final (node:24-bookworm-slim) ─┼─ layer order is load-bearing ──────────────┼──┐
+#  ┌─ final (node:<pinned digest>) ──┼─ layer order is load-bearing ──────────────┼──┐
 #  │ 1 apt line (git curl … tmux)                UNCHANGED                        │  │
 #  │ 2 NEW apt/PGDG/backports RUN (reads /pg.env, /kicad.env):                    │  │
 #  │   ca-certificates openssl gpg jq git-lfs psmisc util-linux; PGDG key         │  │
@@ -103,7 +103,7 @@
 #  --build-arg, so an ARG default would be a dashboard-overridable pin.
 
 # --- stage pins: split the manifest so each consumer's cache key depends only on its own pins
-FROM node:24-bookworm-slim AS pins
+FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS pins
 COPY baked-tools.env /baked-tools.env
 RUN set -eu; \
     grep '^MONOLITH_' /baked-tools.env > /monolith.env; test -s /monolith.env; \
@@ -114,7 +114,7 @@ RUN set -eu; \
     grep -E '^(UV|ATOPILE|SCIKIT_RF)_VERSION=' /baked-tools.env > /hw-sim.env; test -s /hw-sim.env
 
 # --- stage tools: download + checksum-verify the static release binaries (build tooling stays here)
-FROM node:24-bookworm-slim AS tools
+FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS tools
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip && rm -rf /var/lib/apt/lists/*
 COPY baked-tools.env /opt/baked-tools.env
 # dash has no pipefail: every pipeline below ends in the command whose failure
@@ -188,7 +188,7 @@ RUN set -eu; \
 # apt runs before COPY so lockfile bumps reuse the apt layer, and keying only on
 # /cad.env + cad-requirements.txt keeps python3-venv out of the final image and
 # lets unrelated tool or alphaclaw pin bumps reuse this cached layer.
-FROM node:24-bookworm-slim AS cad-venv
+FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS cad-venv
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 python3-venv && rm -rf /var/lib/apt/lists/*
 COPY --from=pins /cad.env /cad.env
 COPY cad-requirements.txt /cad-requirements.txt
@@ -207,7 +207,7 @@ RUN set -eu; \
 # so non-amd64 builds leave /out empty and stay green. Only precompiled GPU-only
 # Cycles kernel blobs (CUDA/OptiX/HIP) are pruned; CPU Cycles, OpenImageDenoise
 # (OIDN), and every dynamically linked shared library stay intact.
-FROM node:24-bookworm-slim AS blender
+FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS blender
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils && rm -rf /var/lib/apt/lists/*
 COPY --from=pins /blender.env /blender.env
 RUN set -eu; \
@@ -238,7 +238,7 @@ FROM ghcr.io/astral-sh/uv:0.13.4@sha256:9f130421e930bfbdc563c00740466603f8723158
 # sim-requirements.txt). Both live under /opt (never /data or /root), uv and its
 # cache stay build-only, and keying only on /hw-sim.env + sim-requirements.txt
 # lets unrelated tool or alphaclaw pin bumps reuse this cached layer.
-FROM node:24-bookworm-slim AS hw-sim
+FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS hw-sim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=uv-bin /uv /usr/local/bin/uv
 COPY --from=pins /hw-sim.env /hw-sim.env
@@ -264,7 +264,7 @@ RUN set -eu; \
     rm -rf "$work" /hw-sim.env /sim-requirements.txt
 
 # --- final image
-FROM node:24-bookworm-slim
+FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 
 # lsof: the pinned OpenClaw CLI locates the gateway listener through it, so the
 # graceful `openclaw gateway restart --wait` ask in alphaclaw's restart ladder
@@ -314,9 +314,9 @@ RUN apt-get update && apt-get install -y git curl procps python3 make g++ cron t
 # (rsvg-convert) provide Tier-2 offline SPICE, 3D tetrahedral meshing/FEA, 2D EM
 # transmission-line solving, RTL lint/synthesis, and SVG rasterization alongside
 # poppler-utils without pulling systemd.
-# The base is node:24-bookworm-slim, not node:24-slim: a move of the floating tag to
-# a newer Debian would rename several of these packages (the t64 transition) and
-# break every deploy build at once.
+# The base names its Node patch, Debian release and digest: a floating node:24 tag can
+# leave a cached build on an older Node, and its move to a newer Debian would rename
+# several of these packages (the t64 transition) and break every deploy build at once.
 # The PGDG key is verified by fingerprint (exactly one primary key, and it must be
 # the pinned one) before apt ever sees it. TMPDIR is unset at this point, so the
 # scratch dir lands in the build container's ephemeral temp (no literal path here;

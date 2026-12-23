@@ -219,6 +219,12 @@ teardown_file() {
   [ "$output" = "/usr/local/bin/ngrok" ]
 }
 
+@test "node: the image runs the version its base tag names" {
+  run offline 'node --version'
+  [ "$status" -eq 0 ]
+  [ "$output" = "v$(sed -nE 's/^FROM node:([0-9.]+)-bookworm-slim@sha256:[0-9a-f]+$/\1/p' "$REPO/Dockerfile")" ]
+}
+
 @test "rust: pinned minimal toolchain on PATH (non-login, login, and gateway env), compiles and links offline" {
   run offline 'command -v rustc && command -v cargo && printf "%s|%s\n" "$RUSTUP_HOME" "$CARGO_HOME"'
   [ "$status" -eq 0 ]

@@ -85,25 +85,32 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
 
 # --- Dockerfile stages ----------------------------------------------------------
 
-@test "Dockerfile: stages pins, tools, rust-toolchain, monolith-build + a node:24-bookworm-slim final stage" {
-  grep -qxF 'FROM node:24-bookworm-slim AS pins' "$DF"
-  grep -qxF 'FROM node:24-bookworm-slim AS tools' "$DF"
+@test "Dockerfile: stages pins, tools, rust-toolchain, monolith-build + a final stage on one digest-pinned node base" {
+  node_base=$(sed -nE 's/^FROM (node:[^ ]+)$/\1/p' "$DF")
+  [[ "$node_base" =~ ^node:24\.[0-9]+\.[0-9]+-bookworm-slim@sha256:[0-9a-f]{64}$ ]]
+  grep -qxF "FROM $node_base AS pins" "$DF"
+  grep -qxF "FROM $node_base AS tools" "$DF"
   grep -qE '^FROM rust:[0-9]+\.[0-9]+\.[0-9]+-slim-bookworm@sha256:[0-9a-f]{64} AS rust-toolchain$' "$DF"
   grep -qxF 'FROM rust-toolchain AS monolith-build' "$DF"
-  grep -qxF 'FROM node:24-bookworm-slim AS cad-venv' "$DF"
-  grep -qxF 'FROM node:24-bookworm-slim AS blender' "$DF"
+  grep -qxF "FROM $node_base AS cad-venv" "$DF"
+  grep -qxF "FROM $node_base AS blender" "$DF"
   grep -qE '^FROM ghcr.io/astral-sh/uv:[0-9]+.[0-9]+.[0-9]+@sha256:[0-9a-f]{64} AS uv-bin$' "$DF"
-  grep -qxF 'FROM node:24-bookworm-slim AS hw-sim' "$DF"
-  grep -qxF 'FROM node:24-bookworm-slim' "$DF"
+  grep -qxF "FROM $node_base AS hw-sim" "$DF"
+  [ "$(grep -c '^FROM node:' "$DF")" -eq 6 ]
   [ "$(grep -c '^FROM ' "$DF")" -eq 9 ]
-  # Node 24 is the runtime (openclaw 2026.10.6 gates on >=24.22.1 <25 || >=26.12.1;
-  # node:24-bookworm-slim resolves to 24.22.1+): no other base sneaks in. The
-  # Debian release is pinned in the tag: the floating node:24-slim moving to a
-  # newer Debian would rename the t64 library packages and break every build.
-  run grep -E '^FROM node:24-slim' "$DF"
-  [ "$status" -ne 0 ]
+  # Node 24 is the runtime: no other base sneaks in. The patch, the Debian
+  # release and the digest are pinned: a cached floating tag can hold an older
+  # Node, and a move to a newer Debian would rename the t64 library packages.
   run grep -E '^FROM (node:(1[0-9]|2[0-35-9]|[3-9][0-9])|debian|ubuntu|alpine)' "$DF"
   [ "$status" -ne 0 ]
+}
+
+@test "Dockerfile: the pinned node base is not below the engines.node floor" {
+  node_ver=$(sed -nE 's/^FROM node:([0-9.]+)-bookworm-slim@sha256:[0-9a-f]+$/\1/p' "$DF")
+  floor=$(node -p 'require(process.argv[1]).engines.node.match(/>=(24\.\d+\.\d+) <25/)[1]' "$REPO/package.json")
+  [ -n "$node_ver" ]
+  [ -n "$floor" ]
+  [ "$(printf '%s\n' "$floor" "$node_ver" | sort -V | head -1)" = "$floor" ]
 }
 
 @test "Dockerfile: every stage consumes the pin manifest (whole or split) instead of hardcoding versions" {
@@ -192,7 +199,7 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
 
 @test "Dockerfile: the header diagram names every package the apt/PGDG RUN installs" {
   # The header comment is the documented pipeline diagram ("keep in sync").
-  header=$(awk '/^FROM /{exit} {print}' "$DF" | awk '/final \(node:24-bookworm-slim\)/{f=1} f')
+  header=$(awk '/^FROM /{exit} {print}' "$DF" | awk '/final \(node:<pinned digest>\)/{f=1} f')
   [ -n "$header" ]
   pkgs=$(final_text | grep -oE 'apt-get install -y --no-install-recommends ca-certificates[^;&]*' | head -1 | sed 's/.*--no-install-recommends //')
   [ "$(wc -w <<<"$pkgs")" -ge 5 ]
@@ -571,7 +578,7 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   run grep -E 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER' <<<"$DF_CODE"
   [ "$status" -ne 0 ]
   # Header diagram names the arch-guarded cross packages too
-  header=$(awk '/^FROM /{exit} {print}' "$DF" | awk '/final \(node:24-bookworm-slim\)/{f=1} f')
+  header=$(awk '/^FROM /{exit} {print}' "$DF" | awk '/final \(node:<pinned digest>\)/{f=1} f')
   grep -qw 'gcc-aarch64-linux-gnu' <<<"$header"
   grep -qw 'libc6-dev-arm64-cross' <<<"$header"
 }

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.88] - 2026-12-23
+
+### Changed
+- Every `node` stage builds on `node:24.24.0-bookworm-slim`, pinned by digest, instead of the floating `node:24-bookworm-slim`. Node 24.24.0 carries the December 2026 Node.js security fixes, and a cached base layer can no longer leave a deploy on an older patch. From now on a Node patch arrives only when this pin moves.
+- Stays on AlphaClaw v0.10.434 (`dd28f626`), OpenClaw `2026.12.4` and the baked Tailscale `1.106.5`. `package.json`, `package-lock.json`, `baked-tools.env`, `render.yaml` and `start.sh` are unchanged.
+
 ## [2.0.0.87] - 2026-12-23
 
 ### Changed
