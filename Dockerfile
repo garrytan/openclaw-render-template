@@ -385,7 +385,7 @@ RUN set -eu; \
 # Pinned exactly, same discipline as the alphaclaw SHA pin: an unpinned
 # install floats to latest whenever an earlier layer changes, silently
 # shipping an unreviewed claude-code. Bump deliberately and record it.
-RUN npm install -g @anthropic-ai/claude-code@2.1.281 && npm cache clean --force
+RUN npm install -g @anthropic-ai/claude-code@2.1.357 && npm cache clean --force
 
 # The Circleback CLI (`circleback`, alias `cb`) the agent uses for meeting notes.
 # It was a hand `npm install -g`, so every redeploy removed it. Pinned exactly,
