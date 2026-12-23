@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.86] - 2026-12-23
+
+### Changed
+- AlphaClaw is pinned to v0.10.433 (`084dbb0c`), from v0.10.431. The relay's tailnet route reads who is connecting from `tailscaled` itself. A slow Codex check at boot no longer keeps OpenClaw down, and it runs only for a new migration.
+- Stays on OpenClaw `2026.12.4` and the baked Tailscale `1.106.5`, which this AlphaClaw version needs at 1.106.2 or newer.
+- Updates `package-lock.json` to match. `Dockerfile`, `baked-tools.env`, `render.yaml` and `start.sh` are unchanged.
+
 ## [2.0.0.85] - 2026-12-22
 
 ### Changed
