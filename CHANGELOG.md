@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.85] - 2026-12-22
+
+### Changed
+- Bumped the baked `@anthropic-ai/claude-code` pin from 2.1.281 to 2.1.357 (npm `latest` as of 2026-12-23 UTC). Rebuilds the pinned claude-code layer and the npm layers below it; no other image change.
+
 ## [2.0.0.84] - 2026-12-22
 
 A shutdown now tells OpenClaw to stop first, so turns that were running can be picked up again after the restart. Taking someone's Telegram access away is kept even when the gateway is offline, and opening the Setup UI no longer freezes AlphaClaw on a large box.
