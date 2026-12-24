@@ -751,6 +751,27 @@ finally:
   [ "$output" = "HELLO" ] || { echo "unexpected OCR output: $output"; false; }
 }
 
+@test "DjVu tools: ddjvu, djvused and djvutxt work offline and a DjVu file converts to a PDF that opens" {
+  run offline 'for b in ddjvu djvused djvutxt; do command -v "$b" >/dev/null || echo "missing $b"; done'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "$output"; false; }
+  # A 64x64 black square on a 128x128 page: bitmap -> DjVu -> PDF -> page image.
+  run offline 'set -e; d=$(mktemp -d); cd "$d"
+    convert -size 128x128 xc:white -fill black -draw "rectangle 32,32 95,95" page.pbm
+    cjb2 -dpi 100 page.pbm page.djvu
+    printf "(page 0 0 128 128 \"hello djvu\")\n" > page.txt
+    djvused page.djvu -e "select 1; set-txt page.txt; save"
+    echo "pages=$(djvused page.djvu -e n) text=$(djvutxt page.djvu | tr -d "\f\n")"
+    ddjvu -format=pdf page.djvu page.pdf
+    pdfinfo page.pdf | grep "^Pages:"
+    pdftoppm -r 100 -png -singlefile page.pdf out
+    convert out.png -format "size=%wx%h center=%[fx:p{64,64}.r] corner=%[fx:p{4,4}.r]\n" info:'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qx 'pages=1 text=hello djvu' <<<"$output" || { echo "$output"; false; }
+  grep -qE '^Pages: +1$' <<<"$output" || { echo "$output"; false; }
+  grep -qx 'size=128x128 center=0 corner=1' <<<"$output" || { echo "$output"; false; }
+}
+
 @test "ffmpeg and ffprobe encode and probe audio offline" {
   run offline 'ffmpeg -hide_banner -version | head -1; ffprobe -hide_banner -version | head -1'
   [ "$status" -eq 0 ]

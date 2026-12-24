@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.90] - 2026-12-24
+
+### Added
+- Bakes `djvulibre-bin` 3.5.28 (`ddjvu`, `djvused`, `djvutxt`) from Debian bookworm apt, so turning DjVu books into PDFs keeps working after a redeploy. It adds 5.1 MB to the unpacked image, in its own small layer below the large ones, so they are reused from cache. An offline Docker E2E test makes a DjVu file, converts it to PDF and opens the result.
+
+### Changed
+- Stays on AlphaClaw v0.10.447 (`833c894a`), OpenClaw `2026.12.4` and the baked Tailscale `1.106.5`. `package.json`, `package-lock.json`, `baked-tools.env`, `render.yaml` and `start.sh` are unchanged.
+
 ## [2.0.0.89] - 2026-12-24
 
 ### Changed

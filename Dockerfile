@@ -91,6 +91,8 @@
 #  │       SVG/DXF + trimesh smoke + kicad-cli ERC/STEP + blender Cycles CPU/OIDN    │
 #  │       PNG render + Tier-2 solvers (ngspice, gmsh, ccx, atlc, verilator, yosys,  │
 #  │       rsvg-convert) + ato + /opt/ghw-venv-sim (skrf) smokes (fails the build)   │
+#  │ 6b apt: djvulibre-bin (ddjvu, djvused, djvutxt: DjVu books to PDF; its own      │
+#  │    small layer, so the big ones above stay cached)                              │
 #  │ 7 COPY start.sh, failure-server.js; ENV PATH/TMPDIR…; mkdir /data/tmp;
 #  │   EXPOSE 3000; ENTRYPOINT tini -g; CMD /start.sh   UNCHANGED
 #  └─────────────────────────────────────────────────────────────────────────────────┘
@@ -600,6 +602,13 @@ RUN set -eu; \
     env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$scratch/home" PYTHONDONTWRITEBYTECODE=1 SCIKIT_RF_VERSION="$SCIKIT_RF_VERSION" /opt/ghw-venv-sim/bin/python -c 'import importlib.metadata as m, os, numpy as np, skrf; dists = sorted(m.distributions(), key=lambda d: d.metadata["Name"].lower()); assert len(dists) == 7, [(d.metadata["Name"], d.version) for d in dists]; assert skrf.__version__ == os.environ["SCIKIT_RF_VERSION"], skrf.__version__; f = skrf.Frequency(1, 10, 5, "GHz"); s = np.zeros((5, 2, 2), dtype=complex); s[:, 0, 1] = s[:, 1, 0] = 1.0; n = skrf.Network(frequency=f, s=s, z0=50); assert np.allclose(np.abs((n ** n).s[:, 1, 0]), 1.0)'; \
     rm -rf "$scratch" /usr/local/cargo/.global-cache /usr/local/cargo/.package-cache /usr/local/cargo/.package-cache-mutate; \
     test "$(ls -A /usr/local/cargo | LC_ALL=C sort)" = "$cargo_before"
+
+# djvulibre-bin (ddjvu, djvused, djvutxt) turns DjVu books into PDFs. It was a hand
+# install, so every redeploy dropped it. It has its own small layer down here, not a
+# place in the support RUN above, so adding it reuses every large layer and the app
+# `npm install` from cache. The price is that an alphaclaw pin bump fetches it again:
+# move it into the support RUN the next time that RUN changes anyway.
+RUN apt-get update && apt-get install -y --no-install-recommends djvulibre-bin && rm -rf /var/lib/apt/lists/* && command -v ddjvu && command -v djvused && command -v djvutxt
 
 COPY start.sh /start.sh
 COPY failure-server.js /failure-server.js
