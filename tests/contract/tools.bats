@@ -414,6 +414,17 @@ env_value() { sed -nE "s/^$1=(.*)$/\1/p" "$ENVF"; }
   [ "$(line_of 'poppler-utils tesseract-ocr tesseract-ocr-eng ')" -lt "$(line_of '^RUN npm install -g @anthropic-ai/claude-code@')" ]
 }
 
+@test "Dockerfile: djvulibre-bin is baked in its own layer below the large layers and checked at build" {
+  # A hand install vanished on every redeploy, and the DjVu-to-PDF job needs ddjvu.
+  djvu=$(line_of '^RUN apt-get update && apt-get install -y --no-install-recommends djvulibre-bin && ')
+  [ -n "$djvu" ]
+  for b in ddjvu djvused djvutxt; do
+    sed -n "${djvu}p" "$DF" | grep -qE "&& command -v $b( |$)" || { echo "build check omits $b"; false; }
+  done
+  [ "$(line_of '^COPY --from=monolith-build ')" -lt "$djvu" ]
+  [ "$djvu" -lt "$(line_of '^COPY start.sh /start.sh$')" ]
+}
+
 @test "Dockerfile: ffmpeg is baked in the support apt RUN and smoked at build" {
   # Wintermute's audio and video jobs shell out to ffmpeg/ffprobe; a hand install
   # vanished on every redeploy (2026-11-09: the outdoor audio pull failed for hours).
