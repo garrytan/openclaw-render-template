@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.89] - 2026-12-24
+
+### Changed
+- AlphaClaw is pinned to v0.10.447 (`833c894a`), from v0.10.434. Incident reviews no longer fill the disk with database copies, credentials are masked in more places in relay replies and saved chats, and the owner's own notes stay out of other agents' relay conversations.
+- `engines.node` moves to `>=24.24.0`, the floor this AlphaClaw version needs. The image already ships Node 24.24.0.
+- Stays on OpenClaw `2026.12.4` and the baked Tailscale `1.106.5`.
+- Updates `package-lock.json` to match. `Dockerfile`, `baked-tools.env`, `render.yaml` and `start.sh` are unchanged.
+
 ## [2.0.0.88] - 2026-12-23
 
 ### Changed
