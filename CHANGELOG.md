@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.91] - 2026-12-25
+
+**Back up `/data` before you deploy this.** OpenClaw's first start changes its databases, and the older version can't open them afterwards. Going back needs a backup from before the deploy and loses what was written since. In the Setup UI, press **Back up now** first. How to go back: [AlphaClaw's operations guide](https://github.com/garrytan/alphaclaw/blob/v0.10.449/docs/operations.md#openclaw-version).
+
+### Changed
+- AlphaClaw is pinned to v0.10.449 (`e36fa892`), from v0.10.447. It moves OpenClaw from `2026.12.4` to `2026.12.21`.
+- Long chats with Claude on an Anthropic API key no longer save their whole history again every time old tool results are cleared. A chat can compact sooner than before.
+- After a crash or running out of memory, send your last message again. OpenClaw no longer continues the reply it was working on when it was killed; the chat says so. Normal restarts still continue the reply.
+- OpenClaw removed Dreaming, its nightly job that moved short-term notes into `MEMORY.md`. The first start deletes that job's working files and records. `MEMORY.md`, daily notes and chats stay.
+- If you set `ALPHACLAW_OPENCLAW_PACKAGES`, build your packages for OpenClaw `2026.12.21` before you deploy.
+- Updates `package-lock.json` to match. `Dockerfile`, `baked-tools.env`, `render.yaml`, `start.sh` and the baked Tailscale `1.106.5` are unchanged.
+
 ## [2.0.0.90] - 2026-12-24
 
 ### Added
