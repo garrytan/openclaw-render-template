@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.92] - 2026-12-26
+
+Weekly update of the tools baked into the image. OpenClaw's database change described under 2.0.0.91 still applies when you upgrade from 2.0.0.90 or older.
+
+### Changed
+- Claude Code 2.1.357 -> 2.1.358.
+- Caddy 2.11.4 -> 2.11.9. It has security fixes and stricter config checks, so run `caddy validate` on your own Caddyfile first. Two sites that share a hostname but set a different `client_auth` are now an error, and FastCGI `env` values win over request headers.
+- Tailscale 1.106.5 -> 1.106.6, Bun 1.4.4 -> 1.5.0, GitHub CLI 2.105.0 -> 2.108.0, ngrok 3.39.13 -> 3.39.17.
+- Blender LTS 5.2.5 -> 5.2.6, monolith 2.10.1 -> 2.12.0, and `uv` (build only) 0.13.4 -> 0.14.0.
+- CAD Python: trimesh 5.2.2 -> 5.2.6, plus the current patch and minor versions of the libraries it and CadQuery need. `sim-requirements.txt` was already current.
+- Stays on AlphaClaw v0.10.449 (`e36fa892`), OpenClaw `2026.12.21`, Node 24.24.0, Rust 1.100.1, PostgreSQL client 17, atopile 0.2.69 and Circleback CLI 0.3.6. `package.json`, `package-lock.json`, `render.yaml` and `start.sh` are unchanged.
+
 ## [2.0.0.91] - 2026-12-25
 
 **Back up `/data` before you deploy this.** OpenClaw's first start changes its databases, and the older version can't open them afterwards. Going back needs a backup from before the deploy and loses what was written since. In the Setup UI, press **Back up now** first. How to go back: [AlphaClaw's operations guide](https://github.com/garrytan/alphaclaw/blob/v0.10.449/docs/operations.md#openclaw-version).
