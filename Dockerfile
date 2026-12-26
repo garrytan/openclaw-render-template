@@ -232,7 +232,7 @@ RUN set -eu; \
 
 # --- stage uv-bin: digest-pinned multi-arch uv binary (build-only; never copied
 # into the final runtime image).
-FROM ghcr.io/astral-sh/uv:0.13.4@sha256:9f130421e930bfbdc563c00740466603f8723158e90297d07957c2294640262b AS uv-bin
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv-bin
 
 # --- stage hw-sim: container-scoped atopile CLI (/opt/uv-tools + /opt/uv-python,
 # exposed via /usr/local/bin/ato) and isolated simulation Python 3.12 venv
@@ -387,7 +387,7 @@ RUN set -eu; \
 # Pinned exactly, same discipline as the alphaclaw SHA pin: an unpinned
 # install floats to latest whenever an earlier layer changes, silently
 # shipping an unreviewed claude-code. Bump deliberately and record it.
-RUN npm install -g @anthropic-ai/claude-code@2.1.357 && npm cache clean --force
+RUN npm install -g @anthropic-ai/claude-code@2.1.358 && npm cache clean --force
 
 # The Circleback CLI (`circleback`, alias `cb`) the agent uses for meeting notes.
 # It was a hand `npm install -g`, so every redeploy removed it. Pinned exactly,
