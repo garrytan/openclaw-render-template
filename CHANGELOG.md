@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.90-tailnet.1] - 2026-12-27
+
+### Changed
+- AlphaClaw is pinned to `5e164ff0`, which is v0.10.447 plus one change: the page can be closed to the internet and opened only over Tailscale, and Home lists every sign-in. Closing it is off until `ALPHACLAW_TAILNET_PAGE_URL` is set. Setup: `docs/tailscale-only-page.md` in AlphaClaw.
+- For servers that stay on OpenClaw `2026.12.4`. This is a side version of 2.0.0.90, not part of `main`. Everything else in the image is unchanged.
+
 ## [2.0.0.90] - 2026-12-24
 
 ### Added
