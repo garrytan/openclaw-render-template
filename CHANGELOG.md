@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0.90-tailnet.2] - 2026-12-29
+
+**Back up `/data` before you deploy this.** OpenClaw's first start changes its databases, and the older version can't open them afterwards. Going back needs a backup from before the deploy and loses what was written since. How to go back: [AlphaClaw's operations guide](https://github.com/garrytan/alphaclaw/blob/v0.10.457/docs/operations.md#openclaw-version).
+
+### Changed
+- AlphaClaw is pinned to v0.10.457 (`abc7dd95`), from `5e164ff0` (v0.10.447 plus the Tailscale-only page, which is part of AlphaClaw since v0.10.452). It moves OpenClaw from `2026.12.4` to `2026.12.22`.
+- The page stays closed to the internet as long as `ALPHACLAW_TAILNET_PAGE_URL` is set. The public address now shows a link to the Tailscale address.
+- A second AlphaClaw on the same machine no longer stops the first one's gateway.
+- After a crash or running out of memory, check what was already done and send your last message again: OpenClaw doesn't continue the reply it was working on. Normal restarts still continue it.
+- OpenClaw removed Dreaming, its nightly job that moved short-term notes into `MEMORY.md`. The first start deletes that job's working files and records. `MEMORY.md`, daily notes and chats stay.
+- If you set `ALPHACLAW_OPENCLAW_PACKAGES`, add an entry for `2026.12.22` before you deploy, and keep the one for `2026.12.4` for the way back. Without it the gateway doesn't start.
+- This is a side version of 2.0.0.90, not part of `main`. `Dockerfile`, `baked-tools.env`, `render.yaml` and `start.sh` are unchanged.
+
 ## [2.0.0.90-tailnet.1] - 2026-12-27
 
 ### Changed
